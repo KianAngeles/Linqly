@@ -74,4 +74,3 @@ export const messageRequestsApi = {
     return data;
   },
 };
-

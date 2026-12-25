@@ -14,5 +14,3 @@ export const authApi = {
   resetPassword: (body) => apiFetch("/auth/reset-password", { method: "POST", body: JSON.stringify(body) }),
 
 };
-
-

@@ -5,16 +5,16 @@ const MODES = [
 
 export default function ChatModeToggle({ mode, onModeChange }) {
   return (
-    <div className="chat-sidebar-mode-toggle mb-3" role="group" aria-label="Chat mode switcher">
-      {MODES.map((item) => (
+    <div className="btn-group w-100" role="group" aria-label="Chat mode switcher">
+      {MODES.map(({ value, label }) => (
         <button
-          key={item.value}
+          key={value}
           type="button"
-          className={`chat-sidebar-mode-btn ${mode === item.value ? "active" : ""}`}
-          aria-pressed={mode === item.value}
-          onClick={() => onModeChange(item.value)}
+          className={`btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary text-wrap w-50 ${mode === value ? "bg-body-secondary" : ""}`}
+          aria-pressed={mode === value}
+          onClick={() => onModeChange(value)}
         >
-          {item.label}
+          {label}
         </button>
       ))}
     </div>

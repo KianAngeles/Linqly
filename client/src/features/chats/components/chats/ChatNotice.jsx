@@ -1,18 +1,13 @@
-const ALLOWED_TONES = new Set(["danger", "warning", "info", "muted"]);
+const tones = {
+  danger: "alert-danger",
+  warning: "alert-warning",
+  info: "alert-info",
+  muted: "alert-secondary",
+};
 
-export default function ChatNotice({
-  tone = "muted",
-  className = "",
-  role = undefined,
-  children,
-}) {
-  const noticeTone = ALLOWED_TONES.has(tone) ? tone : "muted";
-  const classes = ["chat-notice", `chat-notice--${noticeTone}`, className]
-    .filter(Boolean)
-    .join(" ");
-
+export default function ChatNotice({ tone = "muted", className = "", role, children }) {
   return (
-    <div className={classes} role={role}>
+    <div className={`alert ${tones[tone] || tones.muted} small py-1 px-2 mb-1 text-break ${className}`} role={role}>
       {children}
     </div>
   );

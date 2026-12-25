@@ -202,4 +202,3 @@ export const hangoutsApi = {
     return data;
   },
 };
-

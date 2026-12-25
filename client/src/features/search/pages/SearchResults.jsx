@@ -5,7 +5,7 @@ import { usersApi } from "../../../api/users.api";
 import { friendsApi } from "../../../api/friends.api";
 import { chatsApi } from "../../../api/chats.api";
 import { API_BASE } from "../../../shared/api/http.js";
-import "./SearchResults.css";
+import { useDarkMode } from "../../../shared/ui/theme";
 
 function normalizeSearchResult(raw) {
   if (!raw) return null;
@@ -53,25 +53,23 @@ function formatMutualText(count) {
 
 function ResultSkeleton() {
   return (
-    <div className="search-results-row border rounded-3 p-3 mb-2">
-      <div className="d-flex align-items-center gap-3">
-        <div className="placeholder-glow">
-          <span className="placeholder rounded-circle search-results-avatar-placeholder" />
-        </div>
-        <div className="flex-grow-1 placeholder-glow">
-          <div className="placeholder col-4 mb-2" />
-          <div className="placeholder col-6 mb-2" />
-          <div className="placeholder col-3" />
-        </div>
-        <div className="placeholder-glow">
-          <span className="placeholder col-12 search-results-btn-placeholder" />
-        </div>
+    <div className="d-flex align-items-center gap-3 border rounded-3 p-3 mb-2 placeholder-glow" aria-hidden="true">
+      <svg width="48" height="48" className="placeholder rounded-circle flex-shrink-0" />
+      <div className="flex-grow-1">
+        <span className="placeholder d-block col-6 mb-2" />
+        <span className="placeholder d-block col-9 mb-2" />
+        <span className="placeholder d-block col-4" />
       </div>
+      <span className="placeholder rounded col-2 py-3" />
     </div>
   );
 }
 
 export default function SearchResults() {
+  const isDark = useDarkMode();
+  const outlineButton = isDark
+    ? "btn flex-shrink-0 btn-outline-light border-light"
+    : "btn flex-shrink-0 btn-outline-dark border-dark";
   const { accessToken } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -176,27 +174,28 @@ export default function SearchResults() {
   };
 
   return (
-    <div className="container-fluid py-4 search-results-page">
-      <div className="search-results-header mb-3">
+    <div className="col-12 col-lg-10 col-xl-8 mx-auto px-2 px-sm-3 py-4 text-body text-break">
+      <div className="mb-3">
         <h3 className="fw-bold mb-1">Search Results</h3>
-        <div className="text-muted small">
+        <div className="text-body-secondary small">
           {query ? `Results for "${query}"` : "Search for users"}
         </div>
         <Link
           to="/app/friends"
-          className="search-results-back-link d-inline-block mt-2"
+          className="link-body-emphasis text-decoration-underline d-inline-block py-2"
           onClick={handleBack}
         >
           Back
         </Link>
       </div>
 
-      {error && <div className="alert alert-danger py-2">{error}</div>}
+      {error && <div role="alert" className="alert alert-secondary py-2">{error}</div>}
 
-      {!query && <div className="text-muted">Type something to search users.</div>}
+      {!query && <div className="text-body-secondary">Type something to search users.</div>}
 
       {query && loading && (
-        <div>
+        <div role="status">
+          <span className="visually-hidden">Loading results</span>
           <ResultSkeleton />
           <ResultSkeleton />
           <ResultSkeleton />
@@ -204,96 +203,95 @@ export default function SearchResults() {
       )}
 
       {query && !loading && rows.length === 0 && (
-        <div className="text-muted">No users found for "{query}"</div>
+        <div className="text-body-secondary">No users found for "{query}"</div>
       )}
 
       {query && !loading && rows.length > 0 && (
         <>
-          <div className="search-results-list">
+          <div className="d-flex flex-column gap-2">
             {rows.map((userRow) => {
               const action = getActionState(userRow);
               const avatarUrl = resolveAvatarUrl(userRow.avatarUrl);
               return (
                 <div
                   key={userRow._id}
-                  className="search-results-row border rounded-3 p-3 mb-2"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => handleOpenProfile(userRow.username)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      handleOpenProfile(userRow.username);
-                    }
-                  }}
+                  className="list-group flex-sm-row align-items-sm-center gap-2 p-2 border rounded-3 bg-body"
                 >
-                  <div className="d-flex align-items-center justify-content-between gap-3">
-                    <div className="d-flex align-items-center gap-3 min-w-0">
-                      {avatarUrl ? (
-                        <img
-                          src={avatarUrl}
-                          alt={userRow.displayName}
-                          className="search-results-avatar"
-                        />
-                      ) : (
-                        <div className="search-results-avatar search-results-avatar-fallback">
-                          {String(userRow.displayName || "?").charAt(0).toUpperCase()}
-                        </div>
-                      )}
-                      <div className="min-w-0">
-                        <div className="fw-semibold text-truncate">{userRow.displayName}</div>
-                        <div className="text-muted small text-truncate">
-                          @{userRow.username}
-                          {userRow.location ? `  â€¢  Lives in ${userRow.location}` : ""}
-                        </div>
-                        <div className="text-muted small">
-                          {formatMutualText(userRow.mutualFriendsCount)}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div onClick={(e) => e.stopPropagation()}>
-                      {action.type === "message" ? (
-                        <button
-                          type="button"
-                          className="btn btn-dark btn-sm"
-                          disabled={messagingUserId === String(userRow._id)}
-                          onClick={(e) => handleMessage(e, userRow)}
-                        >
-                          {messagingUserId === String(userRow._id) ? "Opening..." : action.label}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-outline-dark btn-sm"
-                          disabled={action.disabled}
-                          onClick={(e) => handleAddFriend(e, userRow)}
-                        >
-                          {action.label}
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    className="list-group-item list-group-item-action d-flex align-items-center gap-2 p-2 border-0 rounded overflow-hidden"
+                    onClick={() => handleOpenProfile(userRow.username)}
+                  >
+                    {avatarUrl ? (
+                      <img
+                        src={avatarUrl}
+                        alt=""
+                        width="48"
+                        height="48"
+                        className="rounded-circle object-fit-cover flex-shrink-0"
+                      />
+                    ) : (
+                      <svg
+                        width="48"
+                        height="48"
+                        aria-hidden="true"
+                        className="rounded-circle flex-shrink-0 bg-body-secondary text-body fw-semibold"
+                      >
+                        <text x="50%" y="50%" textAnchor="middle" dominantBaseline="central" fill="currentColor">
+                          {userRow.displayName.charAt(0).toUpperCase()}
+                        </text>
+                      </svg>
+                    )}
+                    <span className="overflow-hidden text-start">
+                      <span className="d-block text-body fw-semibold text-truncate">{userRow.displayName}</span>
+                      <span className="d-block text-body-secondary small text-truncate">
+                        @{userRow.username}
+                        {userRow.location ? `  •  Lives in ${userRow.location}` : ""}
+                      </span>
+                      <span className="d-block text-body-secondary small">
+                        {formatMutualText(userRow.mutualFriendsCount)}
+                      </span>
+                    </span>
+                  </button>
+                  {action.type === "message" ? (
+                    <button
+                      type="button"
+                      className={isDark ? "btn flex-shrink-0 btn-light" : "btn flex-shrink-0 btn-dark"}
+                      disabled={messagingUserId === userRow._id}
+                      onClick={(e) => handleMessage(e, userRow)}
+                    >
+                      {messagingUserId === userRow._id ? "Opening..." : action.label}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={outlineButton}
+                      disabled={action.disabled}
+                      onClick={(e) => handleAddFriend(e, userRow)}
+                    >
+                      {action.label}
+                    </button>
+                  )}
                 </div>
               );
             })}
           </div>
           {totalPages > 1 && (
-            <div className="search-results-pagination d-flex align-items-center justify-content-center gap-2 mt-3">
+            <div className="d-flex flex-wrap align-items-center justify-content-center gap-2 mt-3">
               <button
                 type="button"
-                className="btn btn-outline-dark btn-sm"
+                className={outlineButton}
                 onClick={() => setPage((prev) => Math.max(1, prev - 1))}
                 disabled={clampedPage === 1}
               >
                 Prev
               </button>
-              <span className="text-muted small">
+              <span className="text-body-secondary small">
                 Page {clampedPage} of {totalPages}
               </span>
               <button
                 type="button"
-                className="btn btn-outline-dark btn-sm"
+                className={outlineButton}
                 onClick={() => setPage((prev) => Math.min(totalPages, prev + 1))}
                 disabled={clampedPage === totalPages}
               >
@@ -306,4 +304,3 @@ export default function SearchResults() {
     </div>
   );
 }
-

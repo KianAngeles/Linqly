@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { messagesApi } from "../../api/messages.api";
 import { loadChatSettings } from "../../utils/chatSettings";
 
@@ -17,15 +17,31 @@ export default function useMessagesData({
   setText,
   setShowMentions,
   setMentionQuery,
-  setShowEmojiPicker,
 }) {
   const [messages, setMessages] = useState([]);
-  const [nextCursor, setNextCursor] = useState(null);
+  const [historyPage, setHistoryPage] = useState(null);
+  const messageLoad = useRef(0);
+  const pendingPage = useRef(null);
+  const sendScope = useRef(0);
+  useLayoutEffect(() => {
+    const urls = pendingImageUrlsRef.current;
+    return () => {
+      sendScope.current += 1;
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
+      pendingImageQueueRef.current = [];
+      pendingTextQueueRef.current = [];
+    };
+  }, [selectedChatId, pendingImageQueueRef, pendingImageUrlsRef, pendingTextQueueRef]);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
 
   const loadMessages = useCallback(
     async (chatId) => {
+      const version = ++messageLoad.current;
+      pendingPage.current = null;
+      setIsLoadingOlder(false);
       const data = await messagesApi.list(accessToken, chatId);
+      if (version !== messageLoad.current) return;
       const clearedAt = loadChatSettings(chatId)?.clearedAt;
       const filtered = clearedAt
         ? data.messages.filter((m) => {
@@ -34,30 +50,38 @@ export default function useMessagesData({
           })
         : data.messages;
       setMessages([...filtered].reverse());
-      setNextCursor(data.nextCursor || null);
+      setHistoryPage({ chatId: String(chatId), cursor: data.nextCursor || null });
     },
     [accessToken, loadChatSettings]
   );
 
   const loadOlder = useCallback(async () => {
-    if (!selectedChatId || !nextCursor || isLoadingOlder) return;
+    if (historyPage?.chatId !== String(selectedChatId) || !historyPage.cursor || pendingPage.current) return;
+    const version = messageLoad.current;
+    const request = {};
+    pendingPage.current = request;
     setIsLoadingOlder(true);
     try {
-      const data = await messagesApi.list(accessToken, selectedChatId, nextCursor);
+      const data = await messagesApi.list(accessToken, selectedChatId, historyPage.cursor);
+      if (version !== messageLoad.current) return;
       const clearedAt = loadChatSettings(selectedChatId)?.clearedAt;
-      const filtered = clearedAt
-        ? data.messages.filter((m) => {
-            const ts = new Date(m.createdAt || m.sentAt || m.updatedAt).getTime();
-            return Number.isNaN(ts) ? true : ts > clearedAt;
-          })
-        : data.messages;
-      const batch = [...filtered].reverse();
-      setMessages((prev) => [...batch, ...prev]);
-      setNextCursor(data.nextCursor || null);
+      const batch = [...data.messages].reverse().filter((message) => {
+        if (!clearedAt) return true;
+        const timestamp = new Date(message.createdAt || message.sentAt || message.updatedAt).getTime();
+        return Number.isNaN(timestamp) || timestamp > clearedAt;
+      });
+      setMessages((prev) => {
+        const existing = new Set(prev.map((message) => String(message.id || message._id)));
+        return [...batch.filter((message) => !existing.has(String(message.id || message._id))), ...prev];
+      });
+      setHistoryPage({ chatId: String(selectedChatId), cursor: data.nextCursor || null });
     } finally {
-      setIsLoadingOlder(false);
+      if (pendingPage.current === request) {
+        pendingPage.current = null;
+        setIsLoadingOlder(false);
+      }
     }
-  }, [accessToken, isLoadingOlder, loadChatSettings, nextCursor, selectedChatId]);
+  }, [accessToken, historyPage, selectedChatId]);
 
   const send = useCallback(
     async (e) => {
@@ -69,6 +93,7 @@ export default function useMessagesData({
       const outgoingText = text.trim();
       setErr("");
       setText("");
+      const scope = sendScope.current;
       const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       pendingTextQueueRef?.current?.push(tempId);
       setMessages((prev) => [
@@ -90,11 +115,13 @@ export default function useMessagesData({
           outgoingText,
           replyingTo?.id
         );
+        if (scope !== sendScope.current) return;
         setReplyingTo(null);
         setShowMentions(false);
         setMentionQuery("");
-        setShowEmojiPicker(false);
       } catch (e) {
+        if (scope !== sendScope.current) return;
+        setText((current) => current || text);
         if (pendingTextQueueRef?.current) {
           pendingTextQueueRef.current = pendingTextQueueRef.current.filter(
             (id) => id !== tempId
@@ -103,7 +130,7 @@ export default function useMessagesData({
         setMessages((prev) =>
           prev.filter((m) => String(m.id || m._id) !== String(tempId))
         );
-        setErr(e.message);
+        return e.message || "Unable to send. Try again.";
       }
     },
     [
@@ -115,7 +142,6 @@ export default function useMessagesData({
       setErr,
       setMentionQuery,
       setReplyingTo,
-      setShowEmojiPicker,
       setShowMentions,
       setText,
       text,
@@ -133,6 +159,7 @@ export default function useMessagesData({
       if (!clean) return;
       setErr("");
       setText("");
+      const scope = sendScope.current;
       const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       pendingTextQueueRef?.current?.push(tempId);
       setMessages((prev) => [
@@ -154,11 +181,12 @@ export default function useMessagesData({
           clean,
           replyingTo?.id
         );
+        if (scope !== sendScope.current) return;
         setReplyingTo(null);
         setShowMentions(false);
         setMentionQuery("");
-        setShowEmojiPicker(false);
       } catch (e) {
+        if (scope !== sendScope.current) return;
         if (pendingTextQueueRef?.current) {
           pendingTextQueueRef.current = pendingTextQueueRef.current.filter(
             (id) => id !== tempId
@@ -167,7 +195,7 @@ export default function useMessagesData({
         setMessages((prev) =>
           prev.filter((m) => String(m.id || m._id) !== String(tempId))
         );
-        setErr(e.message);
+        return e.message || "Unable to send. Try again.";
       }
     },
     [
@@ -179,7 +207,6 @@ export default function useMessagesData({
       setErr,
       setMentionQuery,
       setReplyingTo,
-      setShowEmojiPicker,
       setShowMentions,
       setMessages,
       user?.id,
@@ -192,6 +219,7 @@ export default function useMessagesData({
       if (!selectedChatId || !file) return;
       if (isBlocked) return;
       setErr("");
+      const scope = sendScope.current;
       const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const previewUrl = URL.createObjectURL(file);
       const isImage = file.type?.startsWith("image/");
@@ -233,8 +261,10 @@ export default function useMessagesData({
             replyingTo?.id
           );
         }
+        if (scope !== sendScope.current) return;
         setReplyingTo(null);
       } catch (e) {
+        if (scope !== sendScope.current) return;
         pendingImageQueueRef.current = pendingImageQueueRef.current.filter(
           (id) => id !== tempId
         );
@@ -246,7 +276,7 @@ export default function useMessagesData({
         setMessages((prev) =>
           prev.filter((m) => String(m.id || m._id) !== String(tempId))
         );
-        setErr(e.message);
+        return e.message || "Unable to send. Try again.";
       }
     },
     [
@@ -268,6 +298,7 @@ export default function useMessagesData({
       if (!selectedChatId || !file) return;
       if (isBlocked) return;
       setErr("");
+      const scope = sendScope.current;
       const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const previewUrl = URL.createObjectURL(file);
       pendingImageQueueRef.current.push(tempId);
@@ -296,8 +327,10 @@ export default function useMessagesData({
           file,
           replyingTo?.id
         );
+        if (scope !== sendScope.current) return;
         setReplyingTo(null);
       } catch (e) {
+        if (scope !== sendScope.current) return;
         pendingImageQueueRef.current = pendingImageQueueRef.current.filter(
           (id) => id !== tempId
         );
@@ -309,7 +342,7 @@ export default function useMessagesData({
         setMessages((prev) =>
           prev.filter((m) => String(m.id || m._id) !== String(tempId))
         );
-        setErr(e.message);
+        return e.message || "Unable to send. Try again.";
       }
     },
     [
@@ -331,7 +364,7 @@ export default function useMessagesData({
     setMessages,
     loadMessages,
     loadOlder,
-    hasMore: Boolean(nextCursor),
+    hasMore: historyPage?.chatId === String(selectedChatId) && Boolean(historyPage.cursor),
     isLoadingOlder,
     send,
     sendQuick,

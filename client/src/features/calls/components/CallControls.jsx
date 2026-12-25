@@ -1,6 +1,5 @@
-﻿import micIcon from "../../../assets/icons/call-window-icons/mic.png";
+import micIcon from "../../../assets/icons/call-window-icons/mic.png";
 import videoIcon from "../../../assets/icons/call-window-icons/video.png";
-import callEndIcon from "../../../assets/icons/call-window-icons/callend.png";
 
 export default function CallControls({
   isMuted,
@@ -11,36 +10,32 @@ export default function CallControls({
   disabled,
 }) {
   return (
-    <div className="call-controls">
+    <footer className="d-flex justify-content-center gap-2 p-2 p-md-3 border-top bg-body flex-shrink-0">
       <button
         type="button"
-        className={`call-control-btn ${isMuted ? "is-off" : ""}`}
+        className="btn btn-light border-secondary rounded-pill px-2 px-sm-3"
         onClick={onToggleMute}
         disabled={disabled}
         aria-pressed={isMuted}
         aria-label={isMuted ? "Unmute microphone" : "Mute microphone"}
       >
-        <img src={micIcon} alt="" />
+        <img src={micIcon} alt="" width="20" height="20" />
+        {isMuted ? "Unmute" : "Mute"}
       </button>
       <button
         type="button"
-        className={`call-control-btn ${isVideoOff ? "is-off" : ""}`}
+        className="btn btn-light border-secondary rounded-pill px-2 px-sm-3"
         onClick={onToggleVideo}
         disabled={disabled}
         aria-pressed={isVideoOff}
         aria-label={isVideoOff ? "Enable camera" : "Disable camera"}
       >
-        <img src={videoIcon} alt="" />
+        <img src={videoIcon} alt="" width="20" height="20" />
+        {isVideoOff ? "Video on" : "Video off"}
       </button>
-      <button
-        type="button"
-        className="call-control-end"
-        onClick={onEndCall}
-        aria-label="End call"
-      >
-        <img src={callEndIcon} alt="" />
+      <button type="button" className="btn btn-danger rounded-pill px-2 px-sm-3" onClick={onEndCall}>
+        End call
       </button>
-    </div>
+    </footer>
   );
 }
-

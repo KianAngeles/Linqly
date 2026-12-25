@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../../../store/AuthContext";
 import { chatsApi } from "../../api/chats.api";
 import { friendsApi } from "../../../../api/friends.api";
@@ -10,25 +10,28 @@ import { REACTION_EMOJIS, getMessageTimestamp, renderMessageText } from "../../u
 import useReadReceipts, { resolveSeenByMessage } from "../../hooks/chats/useReadReceipts";
 import { loadChatSettings } from "../../utils/chatSettings";
 import MessageItem from "../chats/room/MessageItem";
+import MessageList, { EmptyTimeline, MessageAvatar, MessageEntry } from "../chats/room/MessageList";
+import useMessageTimeline from "../../hooks/chats/useMessageTimeline";
 import MessageReactions from "../chats/room/MessageReactions";
 import ChatNotice from "../chats/ChatNotice";
 import ReplyPreviewBar from "../chats/ReplyPreviewBar";
 import MessageComposer from "../chats/MessageComposer";
-import reactIcon from "../../../../assets/icons/react.png";
-import replyIcon from "../../../../assets/icons/reply.png";
-import moreIcon from "../../../../assets/icons/more.png";
 import darkMessageIcon from "../../../../assets/icons/dark-message.png";
-import imageIcon from "../../../../assets/icons/image.png";
-import micIcon from "../../../../assets/icons/mic.png";
-import sendIcon from "../../../../assets/icons/send.png";
 import callIcon from "../../../../assets/icons/call.png";
-import "../../pages/ChatsPanel.css";
-import "./UniversalChat.css";
 import { useNavigate } from "react-router-dom";
 import { useCall } from "../../../calls/store/CallContext.jsx";
 import { isChatUnread, markChatRead, useChatsStore } from "../../store/chatsStore";
 
 const MAX_OPEN = 3;
+const HIDE_LAUNCHER = "(max-width: 1250px)";
+const DESKTOP = "(min-width: 992px)";
+
+function readLayout() {
+  return {
+    showLauncher: !window.matchMedia(HIDE_LAUNCHER).matches,
+    compact: !window.matchMedia(DESKTOP).matches,
+  };
+}
 
 function resolveAvatarUrl(url) {
   if (!url) return "";
@@ -47,12 +50,11 @@ function MiniChatWindow({
   accessToken,
   user,
   isMinimized,
-  expandedIndex,
-  isMinimizing,
-  isClosing,
+  compact,
   onMinimize,
   onClose,
   historyOnly = false,
+  restriction,
 }) {
   const navigate = useNavigate();
   const { startCall, isInCall } = useCall();
@@ -63,25 +65,39 @@ function MiniChatWindow({
   const [moreOpenFor, setMoreOpenFor] = useState(null);
   const [hiddenMessageIds, setHiddenMessageIds] = useState(new Set());
   const [stickToBottom, setStickToBottom] = useState(true);
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [isHistoryOnly, setIsHistoryOnly] = useState(Boolean(historyOnly));
-  const listRef = useRef(null);
+  const [messageLoad, setMessageLoad] = useState({ loading: true, error: "" });
+  const [historyError, setHistoryError] = useState("");
+  const messageVersion = useRef(0);
   const pendingQueueRef = useRef([]);
   const pendingUrlsRef = useRef(new Map());
+  const composerDisabled = isHistoryOnly || Boolean(restriction);
+  useLayoutEffect(() => {
+    const urls = pendingUrlsRef.current;
+    return () => {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+      urls.clear();
+      pendingQueueRef.current = [];
+    };
+  }, [chatId]);
   const lastCallRef = useRef(0);
   const nextCursorRef = useRef(null);
   const loadingOlderRef = useRef(false);
 
   const loadWindowMessages = useCallback(async () => {
     if (!accessToken || !chatId) return;
+    const version = ++messageVersion.current;
     try {
       const data = await messagesApi.list(accessToken, chatId);
-      const ordered = [...(data.messages || [])].reverse();
-      setMessages(ordered);
+      if (version !== messageVersion.current) return;
+      setMessages([...(data.messages || [])].reverse());
       nextCursorRef.current = data?.nextCursor || null;
-    } catch {
-      // ignore
+      setMessageLoad({ loading: false, error: "" });
+    } catch (error) {
+      if (version === messageVersion.current) {
+        setMessageLoad({ loading: false, error: error.message || "Unable to load messages." });
+      }
     }
   }, [accessToken, chatId]);
 
@@ -91,6 +107,7 @@ function MiniChatWindow({
     nextCursorRef.current = null;
     loadingOlderRef.current = false;
     loadWindowMessages();
+    return () => { messageVersion.current += 1; };
   }, [accessToken, chatId, loadWindowMessages]);
 
   useEffect(() => {
@@ -201,41 +218,18 @@ function MiniChatWindow({
     };
   }, [chatId]);
 
-  useEffect(() => {
-    function onDocMouseDown(e) {
-      if (!reactOpenFor && !moreOpenFor) return;
-      const pickerEl = e.target.closest(".msg-react-picker");
-      const toggleBtn = e.target.closest('[data-react-toggle="true"]');
-      const moreMenu = e.target.closest(".msg-more-menu");
-      const moreToggle = e.target.closest('[data-more-toggle="true"]');
-      if (pickerEl || toggleBtn || moreMenu || moreToggle) return;
-      setReactOpenFor(null);
-      setMoreOpenFor(null);
-    }
-    document.addEventListener("mousedown", onDocMouseDown);
-    return () => document.removeEventListener("mousedown", onDocMouseDown);
-  }, [reactOpenFor, moreOpenFor]);
-
-  useEffect(() => {
-    if (isMinimized) return;
-    const el = listRef.current;
-    if (!el || !stickToBottom) return;
-    el.scrollTop = el.scrollHeight;
-  }, [messages, isMinimized, stickToBottom]);
-
   const loadOlderMessages = async () => {
     const cursor = nextCursorRef.current;
     if (!accessToken || !chatId || !cursor) return;
     if (loadingOlderRef.current) return;
 
-    const el = listRef.current;
-    const prevHeight = el?.scrollHeight || 0;
-    const prevTop = el?.scrollTop || 0;
-
+    const version = messageVersion.current;
     loadingOlderRef.current = true;
+    setHistoryError("");
     setIsLoadingOlder(true);
     try {
       const data = await messagesApi.list(accessToken, chatId, cursor);
+      if (version !== messageVersion.current) return;
       const older = [...(data.messages || [])].reverse();
       const next = data?.nextCursor || null;
       nextCursorRef.current = next;
@@ -249,34 +243,18 @@ function MiniChatWindow({
           return dedupedOlder.length > 0 ? [...dedupedOlder, ...prev] : prev;
         });
 
-        requestAnimationFrame(() => {
-          const node = listRef.current;
-          if (!node) return;
-          const delta = node.scrollHeight - prevHeight;
-          node.scrollTop = prevTop + delta;
-        });
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      if (version === messageVersion.current) setHistoryError(error.message || "Unable to load older messages.");
     } finally {
       loadingOlderRef.current = false;
       setIsLoadingOlder(false);
     }
   };
 
-  const handleListScroll = () => {
-    const el = listRef.current;
-    if (!el) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setStickToBottom(distance < 24);
-    if (el.scrollTop <= 24 && nextCursorRef.current && !loadingOlderRef.current) {
-      loadOlderMessages();
-    }
-  };
-
   const handleSend = async (e) => {
     e.preventDefault();
-    if (isHistoryOnly) return;
+    if (composerDisabled) return;
     const clean = String(text || "").trim();
     if (!clean) return;
     setText("");
@@ -297,18 +275,20 @@ function MiniChatWindow({
     try {
       await messagesApi.send(accessToken, chatId, clean, replyingTo?.id || null);
       setReplyingTo(null);
-    } catch {
+    } catch (error) {
+      setText((previous) => previous || text);
       pendingQueueRef.current = pendingQueueRef.current.filter(
         (item) => item.tempId !== tempId
       );
       setMessages((prev) =>
         prev.filter((m) => String(m.id || m._id) !== String(tempId))
       );
+      return error.message || "Unable to send. Try again.";
     }
   };
 
   const handleSendQuick = async (value) => {
-    if (isHistoryOnly) return;
+    if (composerDisabled) return;
     const clean = String(value || "").trim();
     if (!clean) return;
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -327,22 +307,19 @@ function MiniChatWindow({
     ]);
     try {
       await messagesApi.send(accessToken, chatId, clean, null);
-    } catch {
+    } catch (error) {
       pendingQueueRef.current = pendingQueueRef.current.filter(
         (item) => item.tempId !== tempId
       );
       setMessages((prev) =>
         prev.filter((m) => String(m.id || m._id) !== String(tempId))
       );
+      return error.message || "Unable to send. Try again.";
     }
   };
 
-  const handleInsertEmoji = ({ native }) => {
-    setText((prev) => `${prev}${native || ""}`);
-  };
-
   const handleSendImage = async (file) => {
-    if (isHistoryOnly) return;
+    if (composerDisabled) return;
     if (!file) return;
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const previewUrl = URL.createObjectURL(file);
@@ -368,9 +345,10 @@ function MiniChatWindow({
       },
     ]);
     try {
-      await messagesApi.sendImage(accessToken, chatId, file, replyingTo?.id || null);
+      const upload = isImage ? messagesApi.sendImage : messagesApi.sendFile;
+      await upload(accessToken, chatId, file, replyingTo?.id || null);
       setReplyingTo(null);
-    } catch {
+    } catch (error) {
       pendingQueueRef.current = pendingQueueRef.current.filter(
         (item) => item.tempId !== tempId
       );
@@ -382,11 +360,12 @@ function MiniChatWindow({
       setMessages((prev) =>
         prev.filter((m) => String(m.id || m._id) !== String(tempId))
       );
+      return error.message || "Unable to send. Try again.";
     }
   };
 
   const handleSendVoice = async (file) => {
-    if (isHistoryOnly) return;
+    if (composerDisabled) return;
     if (!file) return;
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const previewUrl = URL.createObjectURL(file);
@@ -410,7 +389,7 @@ function MiniChatWindow({
     try {
       await messagesApi.sendVoice(accessToken, chatId, file, replyingTo?.id || null);
       setReplyingTo(null);
-    } catch {
+    } catch (error) {
       pendingQueueRef.current = pendingQueueRef.current.filter(
         (item) => item.tempId !== tempId
       );
@@ -422,6 +401,7 @@ function MiniChatWindow({
       setMessages((prev) =>
         prev.filter((m) => String(m.id || m._id) !== String(tempId))
       );
+      return error.message || "Unable to send. Try again.";
     }
   };
 
@@ -485,8 +465,16 @@ function MiniChatWindow({
   }
 
   const visibleMessages = messages.filter(
-    (m) => !hiddenMessageIds.has(String(m.id || m._id))
+    (m) => String(m.chatId) === String(chatId) && !hiddenMessageIds.has(String(m.id || m._id))
   );
+  const visibleMessageIds = new Set(visibleMessages.map((message) => String(message.id || message._id)));
+  const timeline = useMessageTimeline({
+    scope: chatId,
+    messages: visibleMessages,
+    active: !isMinimized,
+    onBottomChange: setStickToBottom,
+    onReachTop: loadOlderMessages,
+  });
   const readReceiptsEnabled = loadChatSettings(chatId)?.readReceipts !== false;
   const { readMapForChat } = useReadReceipts({
     accessToken,
@@ -520,133 +508,67 @@ function MiniChatWindow({
   }, [visibleMessages, user]);
 
   function renderSeenAvatar(member, size, title) {
-    const avatarUrl = resolveAvatarUrl(member?.avatarUrl || "");
-    if (avatarUrl) {
-      return (
-        <img
-          src={avatarUrl}
-          alt={title}
-          width={size}
-          height={size}
-          className="msg-seen-avatar"
-          title={title}
-        />
-      );
-    }
-    const initial = String(member?.username || "?").charAt(0).toUpperCase();
-    return (
-      <div className="msg-seen-avatar msg-seen-fallback" title={title}>
-        {initial}
-      </div>
-    );
+    return <MessageAvatar src={resolveAvatarUrl(member?.avatarUrl || "")} name={member?.username} size={size} label={title} />;
   }
-
   const nicknamesMap = {};
 
-  const expandedStyle = !isMinimized
-    ? {
-        position: "fixed",
-        right: `${88 + expandedIndex * (320 + 12)}px`,
-        bottom: "20px",
-      }
-    : undefined;
   const emptyIntroName = String(title || "User").trim() || "User";
   const emptyIntroHandle = emptyIntroName.replace(/\s+/g, "").toLowerCase();
 
   return (
-    <div
-      className={`uc-mini ${isMinimized ? "is-minimized" : ""} ${
-        isMinimizing ? "is-minimizing" : ""
-      } ${isClosing ? "is-closing" : ""} ${
-        !isMinimized && visibleMessages.length === 0 ? "is-empty" : ""
-      }`}
-      style={expandedStyle}
+    <section
+      aria-label={title}
+      data-chat-window={chatId}
+      className={isMinimized
+        ? `d-flex align-items-center gap-1 bg-body border shadow rounded-pill p-1 pe-auto ${compact ? "order-last" : ""}`
+        : `d-flex flex-column bg-body border shadow rounded-3 pe-auto h-75 overflow-auto ${compact ? "col-12 order-first" : "col-4 flex-shrink-1"}`}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (isMinimized) onClose();
+        else onMinimize();
+      }}
     >
       {isMinimized ? (
-        <div className="uc-mini-avatar-shell">
-          <button type="button" className="uc-mini-avatar-only" onClick={onMinimize}>
-            {avatarUrl ? (
-              <img src={avatarUrl} alt={title} className="uc-mini-avatar" />
-            ) : (
-              <div className="uc-mini-avatar uc-mini-fallback">
-                {String(title || "?").charAt(0).toUpperCase()}
-              </div>
-            )}
+        <>
+          <button type="button" className="focus-ring focus-ring-secondary btn rounded-circle p-0" aria-label={`Restore ${title}`} data-window-focus onClick={onMinimize}>
+            <MessageAvatar src={avatarUrl} name={title} size={36} />
           </button>
-          <button
-            type="button"
-            className="uc-mini-avatar-close"
-            title="Close"
-            aria-label="Close mini chat"
-            onClick={(e) => {
-              e.stopPropagation();
-              onClose();
-            }}
-          >
-            x
-          </button>
-        </div>
+          <button type="button" className="btn-close me-1" aria-label={`Close ${title}`} onClick={onClose} />
+        </>
       ) : (
         <>
-          <div className="uc-mini-header">
-            <div className="uc-mini-header-left">
-              {avatarUrl ? (
-                <img src={avatarUrl} alt={title} className="uc-mini-avatar" />
-              ) : (
-                <div className="uc-mini-avatar uc-mini-fallback">
-                  {String(title || "?").charAt(0).toUpperCase()}
-                </div>
-              )}
-              <button
-                type="button"
-                className="uc-mini-title uc-mini-title-link"
-                onClick={() => navigate(`/app/chats/${chatId}`)}
-              >
-                {title}
+          <header className="d-flex align-items-center gap-1 p-2 border-bottom flex-shrink-0">
+            <MessageAvatar src={avatarUrl} name={title} size={28} />
+            <button
+              type="button"
+              className="focus-ring focus-ring-secondary btn btn-sm text-body flex-grow-1 overflow-hidden justify-content-start px-1"
+              data-window-focus
+              title={title}
+              onClick={() => navigate(`/app/chats/${chatId}`)}
+            >
+              <span className="text-truncate">{title}</span>
+            </button>
+            {isDirect && (
+              <button type="button" className="btn btn-sm btn-light p-2" onClick={handleCall} disabled={isInCall} title="Start call">
+                <img src={callIcon} width="16" height="16" alt="Start call" />
               </button>
-            </div>
-            <div className="uc-mini-actions">
-              {isDirect && (
-                <button
-                  type="button"
-                  className="uc-mini-call-btn"
-                  onClick={handleCall}
-                  disabled={isInCall}
-                  title="Start call"
-                >
-                  <img src={callIcon} alt="Start call" />
-                </button>
-              )}
-              <button type="button" onClick={onMinimize} title="Minimize">
-                â€”
-              </button>
-              <button type="button" onClick={onClose} title="Close">
-                Ã—
-              </button>
-            </div>
-          </div>
-          <div className="uc-mini-body" ref={listRef} onScroll={handleListScroll}>
-            {isLoadingOlder && (
-              <div className="small text-muted px-2 py-1">Loading older messages...</div>
             )}
-            {visibleMessages.length === 0 ? (
-              <div className="chat-empty-intro">
-                {avatarUrl ? (
-                  <img
-                    src={avatarUrl}
-                    alt={`${emptyIntroName} avatar`}
-                    className="chat-empty-intro-avatar"
-                  />
-                ) : (
-                  <div className="chat-empty-intro-avatar chat-empty-intro-avatar-fallback">
-                    {emptyIntroName.charAt(0).toUpperCase()}
-                  </div>
-                )}
-                <div className="chat-empty-intro-name">{emptyIntroName}</div>
-                <div className="chat-empty-intro-handle">@{emptyIntroHandle || "user"}</div>
-              </div>
+            <button type="button" className="focus-ring focus-ring-secondary btn btn-sm text-body p-2" onClick={onMinimize} title="Minimize" aria-label={`Minimize ${title}`}>−</button>
+            <button type="button" className="btn-close" onClick={onClose} title="Close" aria-label={`Close ${title}`} />
+          </header>
+          {isLoadingOlder && <p role="status" className="small text-body-secondary mb-0 px-2">Loading older messages…</p>}
+          {historyError && (
+            <p role="alert" className="small text-danger mb-0 px-2">
+              {historyError} <button type="button" className="btn btn-sm btn-link" onClick={loadOlderMessages}>Retry</button>
+            </p>
+          )}
+          <div className="overflow-y-auto flex-grow-1 p-2" data-message-viewport ref={timeline.viewportRef} onScroll={timeline.onScroll} aria-busy={messageLoad.loading}>
+            {messageLoad.loading ? <p role="status" className="small text-body-secondary">Loading messages…</p> : messageLoad.error ? (
+              <p role="alert" className="small text-danger">{messageLoad.error}</p>
+            ) : visibleMessages.length === 0 ? (
+              <EmptyTimeline avatar={avatarUrl} name={emptyIntroName} handle={emptyIntroHandle} />
             ) : (
-              visibleMessages.map((m, idx) => {
+              <MessageList items={visibleMessages.map((m, idx) => {
               const isDeletedMessage =
                 String(m.type) === "system" ||
                 /deleted a message/i.test(String(m.text || ""));
@@ -720,9 +642,7 @@ function MiniChatWindow({
 
               const reactions = hasReactions && reactionsSummary.length > 0 && (
                 <MessageReactions
-                  isMine={isMine}
                   reactionsSummary={reactionsSummary}
-                  onOpenReactions={() => {}}
                 />
               );
               let seenIndicator = null;
@@ -760,14 +680,14 @@ function MiniChatWindow({
                       : "";
                     const title = seenTime ? `Seen at ${seenTime}` : "Seen";
                     seenIndicator = (
-                      <div className="msg-seen-single">
+                      <div className="d-inline-flex align-items-center gap-1">
                         {renderSeenAvatar(visibleMembers[0], 16, title)}
                       </div>
                     );
                   } else {
                     seenIndicator = (
                       <div
-                        className="msg-seen-stack"
+                        className="d-inline-flex flex-wrap align-items-center gap-1"
                         title={names ? `Seen by ${names}` : "Seen"}
                       >
                         {visibleMembers.map((m) => (
@@ -780,7 +700,7 @@ function MiniChatWindow({
                           </span>
                         ))}
                         {remaining > 0 && (
-                          <div className="msg-seen-more">+{remaining}</div>
+                          <div className="badge text-bg-secondary rounded-pill">+{remaining}</div>
                         )}
                       </div>
                     );
@@ -791,17 +711,19 @@ function MiniChatWindow({
               if (String(m.type) === "system") {
                 const label = String(m.text || "").trim();
                 return (
-                  <div key={messageId || idx} className="msg-system">
-                    <div className="msg-system-text">{label}</div>
-                  </div>
+                  <MessageEntry key={messageId || idx} id={messageId} highlighted={timeline.highlightedId === String(messageId)}>
+                    <p className="text-center text-body-secondary small text-break my-2">{label}</p>
+                  </MessageEntry>
                 );
               }
 
               return (
-                <div key={messageId || idx} id={messageId ? `msg-${messageId}` : undefined}>
-                  {showTimestamp && (
-                    <div className="message-time-divider">{formatTimeLabel(currTime)}</div>
-                  )}
+                <MessageEntry
+                  key={messageId || idx}
+                  id={messageId}
+                  highlighted={timeline.highlightedId === String(messageId)}
+                  timestamp={showTimestamp ? formatTimeLabel(currTime) : undefined}
+                >
                   <MessageItem
                     message={{
                       ...m,
@@ -828,16 +750,14 @@ function MiniChatWindow({
                         };
                       })
                     }
-                    onReactToggle={() =>
-                      setReactOpenFor((prev) =>
-                        String(prev) === String(messageId) ? null : messageId
-                      )
-                    }
-                    onMoreToggle={() =>
-                      setMoreOpenFor((prev) =>
-                        String(prev) === String(messageId) ? null : messageId
-                      )
-                    }
+                    onReactToggle={() => {
+                      setReactOpenFor((prev) => String(prev) === String(messageId) ? null : messageId);
+                      setMoreOpenFor(null);
+                    }}
+                    onMoreToggle={() => {
+                      setMoreOpenFor((prev) => String(prev) === String(messageId) ? null : messageId);
+                      setReactOpenFor(null);
+                    }}
                     onUnsend={() => unsendMessage(messageId)}
                     onDeleteForMe={() => deleteForMe(messageId)}
                     showPicker={showPicker}
@@ -856,41 +776,30 @@ function MiniChatWindow({
                       setReactOpenFor(null);
                     }}
                     renderMessageText={renderMessageText}
-                    replyIcon={replyIcon}
-                    reactIcon={reactIcon}
-                    moreIcon={moreIcon}
+                    onReplyJump={visibleMessageIds.has(String(m.replyTo)) ? () => timeline.jumpToMessage(m.replyTo) : undefined}
                     reactions={reactions}
                     seenIndicator={seenIndicator}
                   />
-                </div>
+                </MessageEntry>
               );
-              })
+              })} />
             )}
           </div>
           <ReplyPreviewBar
             replyingTo={replyingTo}
             onClose={() => setReplyingTo(null)}
           />
-          <div className="uc-mini-input">
+          <div className="border-top p-1 position-relative z-2 flex-shrink-0">
             {isHistoryOnly ? (
-              <ChatNotice tone="muted" className="chat-blocked-banner">
+              <ChatNotice tone="muted">
                 You were removed from this chat. You can read past messages only.
               </ChatNotice>
             ) : null}
+            {restriction && <ChatNotice tone="muted">{restriction}</ChatNotice>}
             <MessageComposer
+              key={`${chatId}:${composerDisabled}`}
               text={text}
               onChangeText={setText}
-              onInputBlur={() => {}}
-              showMentions={false}
-              mentionCandidates={[]}
-              onInsertMention={() => {}}
-              showEmojiPicker={showEmojiPicker}
-              onToggleEmojiPicker={() => setShowEmojiPicker((v) => !v)}
-              reactIcon={reactIcon}
-              imageIcon={imageIcon}
-              micIcon={micIcon}
-              sendIcon={sendIcon}
-              onInsertEmoji={handleInsertEmoji}
               API_BASE={import.meta.env.VITE_API_URL}
               onSend={handleSend}
               onSendQuick={handleSendQuick}
@@ -898,12 +807,12 @@ function MiniChatWindow({
               onSendVoice={handleSendVoice}
               placeholder="Aa"
               hideMicWhenTyping
-              disabled={isHistoryOnly}
+              disabled={composerDisabled}
             />
           </div>
         </>
       )}
-    </div>
+    </section>
   );
 }
 
@@ -914,19 +823,72 @@ export default function UniversalChat() {
   const { chats, setChats, unreadChatsCount } = useChatsStore(user?.id);
   const [friends, setFriends] = useState([]);
   const [openChats, setOpenChats] = useState([]);
-  const minimizeTimersRef = useRef(new Map());
-  const closeTimersRef = useRef(new Map());
+  const launcher = useRef(null);
+  const panel = useRef(null);
+  const windows = useRef(null);
+  const focusRequest = useRef(null);
+  const creating = useRef(new Set());
+  const [compactId, setCompactId] = useState("");
+  const [layout, setLayout] = useState(readLayout);
+
+  useEffect(() => {
+    const narrow = window.matchMedia(HIDE_LAUNCHER);
+    const desktop = window.matchMedia(DESKTOP);
+    function resize() {
+      setLayout({ showLauncher: !narrow.matches, compact: !desktop.matches });
+      if (narrow.matches) setPanelOpen(false);
+    }
+    narrow.addEventListener("change", resize);
+    desktop.addEventListener("change", resize);
+    return () => {
+      narrow.removeEventListener("change", resize);
+      desktop.removeEventListener("change", resize);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const request = focusRequest.current;
+    if (!request) return;
+    focusRequest.current = null;
+    const targets = [...windows.current.querySelectorAll("[data-chat-window]")];
+    const target = targets.find((node) => node.dataset.chatWindow === request.id);
+    const button = target?.querySelector("[data-window-focus]") || launcher.current ||
+      targets.at(-1)?.querySelector("[data-window-focus]");
+    button?.focus({ preventScroll: true });
+  }, [openChats]);
+
+  useEffect(() => {
+    if (!panelOpen) return;
+    function dismiss(event) {
+      if (!panel.current?.contains(event.target) && !launcher.current?.contains(event.target)) {
+        setPanelOpen(false);
+      }
+    }
+    function escape(event) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setPanelOpen(false);
+      launcher.current?.focus();
+    }
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [panelOpen]);
 
   useEffect(() => {
     if (!accessToken) return;
-    chatsApi
-      .list(accessToken)
-      .then((data) => setChats(data.chats || []))
+    let active = true;
+    chatsApi.list(accessToken)
+      .then((data) => { if (active) setChats(data.chats || []); })
       .catch(() => {});
-    friendsApi
-      .list(accessToken)
-      .then((data) => setFriends(data.friends || []))
+    friendsApi.list(accessToken)
+      .then((data) => { if (active) setFriends(data.friends || []); })
       .catch(() => {});
+    return () => { active = false; };
   }, [accessToken]);
 
   useEffect(() => {
@@ -1012,40 +974,28 @@ export default function UniversalChat() {
 
   const openChat = (chat) => {
     if (!chat?._id) return;
+    setPanelOpen(false);
+    setCompactId(String(chat._id));
+    focusRequest.current = { id: String(chat._id) };
     const isDirect = chat.type === "direct";
     const peerUser = isDirect ? chat.otherUser || null : null;
     setOpenChats((prev) => {
       const existing = prev.find((c) => String(c.chatId) === String(chat._id));
-      const nextChat = existing
-        ? {
-            ...existing,
-            title: chat.displayName || existing.title || "Chat",
-            avatarUrl:
-              chat.type === "direct"
-                ? resolveAvatarUrl(chat.otherUser?.avatarUrl || "")
-                : resolveAvatarUrl(chat.avatarUrl || ""),
-            isMinimized: false,
-            historyOnly: Boolean(chat.historyOnly),
-          }
-        : {
-            chatId: String(chat._id),
-            title: chat.displayName || "Chat",
-            avatarUrl:
-              chat.type === "direct"
-                ? resolveAvatarUrl(chat.otherUser?.avatarUrl || "")
-                : resolveAvatarUrl(chat.avatarUrl || ""),
-            isDirect,
-            peerId: peerUser?.id || peerUser?._id || "",
-            peerName: peerUser?.username || peerUser?.displayName || "",
-            peerAvatar: resolveAvatarUrl(peerUser?.avatarUrl || ""),
-            isMinimized: false,
-            historyOnly: Boolean(chat.historyOnly),
-          };
+      const nextChat = {
+        chatId: String(chat._id),
+        title: chat.displayName || existing?.title || "Chat",
+        avatarUrl: resolveAvatarUrl(isDirect ? peerUser?.avatarUrl : chat.avatarUrl),
+        isDirect,
+        peerId: peerUser?.id || peerUser?._id || "",
+        peerName: peerUser?.username || peerUser?.displayName || "",
+        peerAvatar: resolveAvatarUrl(peerUser?.avatarUrl),
+        isMinimized: false,
+        historyOnly: Boolean(chat.historyOnly),
+      };
 
       const withoutExisting = prev.filter((c) => String(c.chatId) !== String(chat._id));
       const ordered = [...withoutExisting, nextChat];
-      if (ordered.length <= MAX_OPEN) return ordered;
-      return ordered.slice(1);
+      return ordered.slice(-MAX_OPEN);
     });
     markChatRead(
       chat._id,
@@ -1055,7 +1005,10 @@ export default function UniversalChat() {
   };
 
   const openDirectWithFriend = async (friend) => {
-    if (!accessToken || !friend?.user?.id) return;
+    const id = friend?.user?.id;
+    const pending = creating.current;
+    if (!accessToken || !id || pending.has(id)) return;
+    pending.add(id);
     try {
       const data = await chatsApi.createDirect(accessToken, friend.user.id);
       const chatId = data.chatId;
@@ -1064,7 +1017,7 @@ export default function UniversalChat() {
         (await chatsApi.list(accessToken)).chats.find(
           (c) => String(c._id) === String(chatId)
         );
-      if (nextChat) {
+      if (nextChat && windows.current) {
         setChats((prev) => {
           const exists = prev.some((c) => String(c._id) === String(nextChat._id));
           return exists ? prev : [nextChat, ...prev];
@@ -1072,201 +1025,162 @@ export default function UniversalChat() {
         openChat(nextChat);
       }
     } catch {
-      // ignore
+      // The friend can be selected again after a failed request.
+    } finally {
+      pending.delete(id);
     }
   };
 
   if (!user || !accessToken) return null;
 
-  return (
-    <div className="universal-chat">
+  // A narrow viewport displays one room at a time without changing desktop window state.
+  const compactChat = openChats.find((chat) => chat.chatId === compactId && !chat.isMinimized)
+    || openChats.findLast((chat) => !chat.isMinimized);
+
+  function toggleWindow(chatId, isMinimized) {
+    focusRequest.current = { id: chatId };
+    setCompactId(isMinimized ? chatId : "");
+    setOpenChats((prev) => prev.map((chat) =>
+      chat.chatId === chatId ? { ...chat, isMinimized: !isMinimized } : chat
+    ));
+  }
+
+  function closeWindow(chatId) {
+    focusRequest.current = { id: null };
+    setOpenChats((prev) => prev.filter((chat) => chat.chatId !== chatId));
+  }
+
+  function listRow(id, title, avatar, online, unread, onClick) {
+    return (
       <button
+        key={id}
         type="button"
-        className="uc-fab"
-        onClick={() => setPanelOpen((v) => !v)}
+        className="list-group-item list-group-item-action d-flex align-items-center gap-2 px-2 text-break"
+        onClick={onClick}
       >
-        <img src={darkMessageIcon} alt="Chat" className="uc-fab-icon" />
-        {unreadChatsCount > 0 && (
-          <span className="uc-fab-badge">{unreadChatsCount}</span>
+        <span className="position-relative flex-shrink-0">
+          <MessageAvatar src={avatar} name={title} size={32} />
+          {online && (
+            <span className="position-absolute bottom-0 end-0 p-1 rounded-circle bg-success border border-light">
+              <span className="visually-hidden">Online</span>
+            </span>
+          )}
+        </span>
+        <span className="flex-grow-1">{title}</span>
+        {unread && (
+          <span className="badge rounded-pill text-bg-dark">Unread</span>
         )}
       </button>
+    );
+  }
 
-      {panelOpen && (
-        <>
-          <div
-            className="uc-panel-backdrop"
-            onClick={() => setPanelOpen(false)}
-          />
-          <div className="uc-panel">
-            <div className="uc-panel-header">Chats</div>
-            <div className="uc-panel-search">
-              <input
-                className="form-control form-control-sm"
-                placeholder="Search..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-            <div className="uc-panel-list">
-              <div className="uc-panel-section">
-                <div className="uc-panel-section-title">Recent chats</div>
-                {filteredChats.length === 0 ? (
-                  <div className="uc-empty">No results</div>
-                ) : (
-                  filteredChats.map((c) => {
-                    const avatarUrl =
-                      c.type === "direct"
-                        ? resolveAvatarUrl(c.otherUser?.avatarUrl || "")
-                        : resolveAvatarUrl(c.avatarUrl || "");
-                    return (
-                      <button
-                        key={c._id}
-                        type="button"
-                        className="uc-list-item"
-                        onClick={() => {
-                          openChat(c);
-                          setPanelOpen(false);
-                        }}
-                      >
-                        <div className="uc-list-avatar-wrap">
-                          {avatarUrl ? (
-                            <img
-                              src={avatarUrl}
-                              alt={c.displayName || "Chat"}
-                              className="uc-list-avatar"
-                            />
-                          ) : (
-                            <div className="uc-list-avatar uc-list-fallback">
-                              {String(c.displayName || "?").charAt(0).toUpperCase()}
-                            </div>
-                          )}
-                          {c.type === "direct" && c.otherUser?.isOnline ? (
-                            <span className="uc-list-online-dot" />
-                          ) : null}
-                        </div>
-                        <span className="uc-list-title">
-                          {c.displayName || "Chat"}
-                        </span>
-                        {isChatUnread(c, user?.id) ? (
-                          <span className="uc-unread-dot" />
-                        ) : null}
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-              <div className="uc-panel-section">
-                <div className="uc-panel-section-title">Friends</div>
-                {filteredFriends.length === 0 ? (
-                  <div className="uc-empty">No results</div>
-                ) : (
-                  filteredFriends.map((f) => {
-                    const avatarUrl = resolveAvatarUrl(f.user?.avatarUrl || "");
-                    return (
-                      <button
-                        key={f.user?.id}
-                        type="button"
-                        className="uc-list-item"
-                        onClick={() => {
-                          openDirectWithFriend(f);
-                          setPanelOpen(false);
-                        }}
-                      >
-                        {avatarUrl ? (
-                          <img
-                            src={avatarUrl}
-                            alt={f.user?.username || "Friend"}
-                            className="uc-list-avatar"
-                          />
-                        ) : (
-                          <div className="uc-list-avatar uc-list-fallback">
-                            {String(f.user?.username || "?").charAt(0).toUpperCase()}
-                          </div>
-                        )}
-                        <span className="uc-list-title">
-                          {f.user?.username || "Friend"}
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          </div>
-        </>
+  return (
+    <aside aria-label="Floating chat" className="fixed-bottom vh-100 p-2 pe-none d-flex flex-row-reverse align-items-end gap-2">
+      {layout.showLauncher && (
+        <button
+          ref={launcher}
+          type="button"
+          className="btn btn-light p-3 rounded-circle border position-relative pe-auto"
+          aria-label="Open chats"
+          aria-expanded={panelOpen}
+          aria-controls={panelOpen ? "floating-chat-panel" : undefined}
+          onClick={() => setPanelOpen((value) => !value)}
+        >
+          <img src={darkMessageIcon} alt="" width="20" height="20" />
+          {unreadChatsCount > 0 && (
+            <span className="position-absolute top-0 end-0 badge rounded-pill text-bg-dark">
+              {unreadChatsCount}<span className="visually-hidden"> unread chats</span>
+            </span>
+          )}
+        </button>
       )}
 
-      <div className="uc-mini-stack">
-        {openChats.map((c) => {
-          const expandedIndex = openChats.filter((x) => !x.isMinimized).findIndex(
-            (x) => x.chatId === c.chatId
-          );
-          return (
-          <MiniChatWindow
-            key={c.chatId}
-            chatId={c.chatId}
-            title={c.title}
-            avatarUrl={c.avatarUrl}
-            isDirect={c.isDirect}
-            peerId={c.peerId}
-            peerName={c.peerName}
-            peerAvatar={c.peerAvatar}
-            historyOnly={c.historyOnly}
-            accessToken={accessToken}
-            user={user}
-            isMinimized={c.isMinimized}
-            expandedIndex={Math.max(0, expandedIndex)}
-            isMinimizing={c.isMinimizing}
-            isClosing={c.isClosing}
-            onMinimize={() => {
-              if (c.isMinimized) {
-                setOpenChats((prev) =>
-                  prev.map((x) =>
-                    x.chatId === c.chatId
-                      ? { ...x, isMinimized: false, isMinimizing: false }
-                      : x
-                  )
-                );
-                return;
-              }
-              setOpenChats((prev) =>
-                prev.map((x) =>
-                  x.chatId === c.chatId ? { ...x, isMinimizing: true } : x
-                )
-              );
-              const existing = minimizeTimersRef.current.get(c.chatId);
-              if (existing) clearTimeout(existing);
-              const timer = setTimeout(() => {
-                setOpenChats((prev) =>
-                  prev.map((x) =>
-                    x.chatId === c.chatId
-                      ? { ...x, isMinimized: true, isMinimizing: false }
-                      : x
-                  )
-                );
-                minimizeTimersRef.current.delete(c.chatId);
-              }, 160);
-              minimizeTimersRef.current.set(c.chatId, timer);
-            }}
-            onClose={() => {
-              setOpenChats((prev) =>
-                prev.map((x) =>
-                  x.chatId === c.chatId ? { ...x, isClosing: true } : x
-                )
-              );
-              const existing = closeTimersRef.current.get(c.chatId);
-              if (existing) clearTimeout(existing);
-              const timer = setTimeout(() => {
-                setOpenChats((prev) => prev.filter((x) => x.chatId !== c.chatId));
-                closeTimersRef.current.delete(c.chatId);
-              }, 180);
-              closeTimersRef.current.set(c.chatId, timer);
-            }}
+      {panelOpen && layout.showLauncher && (
+        <section
+          ref={panel}
+          id="floating-chat-panel"
+          aria-label="Chat picker"
+          className="col-3 h-75 pe-auto d-flex flex-column bg-body border shadow rounded-3 p-2 gap-2"
+        >
+          <header className="d-flex justify-content-between align-items-center">
+            <h2 className="h6 mb-0">Chats</h2>
+            <button type="button" className="btn-close" aria-label="Close chat picker" onClick={() => {
+              setPanelOpen(false);
+              launcher.current?.focus();
+            }} />
+          </header>
+          <input
+            autoFocus
+            type="search"
+            className="form-control form-control-sm"
+            aria-label="Search chats and friends"
+            placeholder="Search..."
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
           />
+          <div className="overflow-y-auto">
+            <h3 className="h6 small text-body-secondary">Recent chats</h3>
+            <div className="list-group">
+              {!filteredChats.length && <p className="small text-body-secondary">No results</p>}
+              {filteredChats.map((chat) => {
+                const peer = chat.type === "direct" ? chat.otherUser : null;
+                return listRow(
+                  chat._id,
+                  chat.displayName || "Chat",
+                  resolveAvatarUrl(peer ? peer.avatarUrl : chat.avatarUrl),
+                  peer?.isOnline,
+                  isChatUnread(chat, user?.id),
+                  () => openChat(chat)
+                );
+              })}
+            </div>
+            <h3 className="h6 small text-body-secondary mt-3">Friends</h3>
+            <div className="list-group">
+              {!filteredFriends.length && <p className="small text-body-secondary">No results</p>}
+              {filteredFriends.map((friend) => listRow(
+                friend.user?.id,
+                friend.user?.username || friend.user?.email || "Friend",
+                resolveAvatarUrl(friend.user?.avatarUrl),
+                friend.user?.isOnline,
+                false,
+                () => {
+                  setPanelOpen(false);
+                  launcher.current?.focus();
+                  openDirectWithFriend(friend);
+                }
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
+      <div
+        ref={windows}
+        className={`col-1 flex-grow-1 h-100 d-flex flex-row-reverse align-items-end gap-2 ${layout.compact ? "flex-wrap align-content-end" : ""}`}
+      >
+        {openChats.map((windowChat) => {
+          const chat = chats.find((item) => String(item._id) === windowChat.chatId);
+          const restriction = chat?.blockStatus?.blockedByMe || chat?.blockStatus?.blockedByOther
+            ? "Messaging is blocked in this chat."
+            : chat?.requestStatus === "pending_outgoing" || chat?.requestStatus === "declined_outgoing"
+              ? "You can send more messages after your request is accepted."
+              : "";
+          const minimized = windowChat.isMinimized || (layout.compact && windowChat !== compactChat);
+          return (
+            <MiniChatWindow
+              key={windowChat.chatId}
+              {...windowChat}
+              restriction={restriction}
+              accessToken={accessToken}
+              user={user}
+              compact={layout.compact}
+              isMinimized={minimized}
+              onMinimize={() => toggleWindow(windowChat.chatId, minimized)}
+              onClose={() => closeWindow(windowChat.chatId)}
+            />
           );
         })}
       </div>
-    </div>
+    </aside>
   );
 }
-

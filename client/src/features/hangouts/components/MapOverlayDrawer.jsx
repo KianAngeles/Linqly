@@ -1,109 +1,51 @@
-import { useEffect, useId, useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 
-function getFocusableElements(container) {
-  if (!container) return [];
-  return Array.from(
-    container.querySelectorAll(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-    )
-  ).filter((el) => !el.hasAttribute("disabled") && el.getAttribute("aria-hidden") !== "true");
-}
+const placements = {
+  left: "m-0 col-6 col-lg-5 h-100",
+  right: "m-0 ms-auto col-6 col-lg-5 h-100",
+  bottom: "m-0 mt-auto w-100 rounded-top-4",
+};
 
-export default function MapOverlayDrawer({
-  id,
-  side = "left",
-  open,
-  title,
-  onClose,
-  drawerRef = null,
-  children,
-}) {
-  const localRef = useRef(null);
+export default function MapOverlayDrawer({ id, side = "left", open, title, onClose, children }) {
+  const dialog = useRef(null);
   const titleId = useId();
-  const isOpen = Boolean(open);
 
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const node = localRef.current;
-    if (!node) return undefined;
-    const previousFocus = document.activeElement;
-    const focusables = getFocusableElements(node);
-    (focusables[0] || node).focus();
-
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose?.();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const current = getFocusableElements(node);
-      if (current.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = current[0];
-      const last = current[current.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    node.addEventListener("keydown", onKeyDown);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const node = dialog.current;
+    const previous = document.activeElement;
+    const locked = document.body.classList.contains("overflow-hidden");
+    document.body.classList.add("overflow-hidden");
+    node.showModal();
     return () => {
-      node.removeEventListener("keydown", onKeyDown);
-      if (previousFocus && typeof previousFocus.focus === "function") {
-        previousFocus.focus();
-      }
+      node.close();
+      if (!locked) document.body.classList.remove("overflow-hidden");
+      if (previous?.isConnected) previous.focus();
     };
-  }, [isOpen, onClose]);
+  }, [open]);
 
-  const setRefs = (node) => {
-    localRef.current = node;
-    if (!drawerRef) return;
-    if (typeof drawerRef === "function") {
-      drawerRef(node);
-    } else {
-      drawerRef.current = node;
-    }
-  };
-
-  return (
-    <>
-      <div
-        className={`map-drawer-backdrop ${isOpen ? "is-open" : ""}`}
-        onClick={onClose}
-        aria-hidden={!isOpen}
-      />
-      <aside
-        id={id}
-        ref={setRefs}
-        className={`map-drawer map-drawer--${side} ${isOpen ? "is-open" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-hidden={!isOpen}
-        aria-labelledby={titleId}
-        tabIndex={-1}
-      >
-        <div className="map-drawer-header">
-          <div className="fw-semibold" id={titleId}>
-            {title}
-          </div>
-          <button
-            type="button"
-            className="map-drawer-close"
-            aria-label="Close drawer"
-            onClick={onClose}
-          >
-            x
-          </button>
-        </div>
-        <div className="map-drawer-body">{children}</div>
-      </aside>
-    </>
+  if (!open) return null;
+  return createPortal(
+    <dialog
+      id={id}
+      ref={dialog}
+      aria-labelledby={titleId}
+      className={`p-0 border-0 bg-body-tertiary text-body shadow mw-100 mh-100 d-flex flex-column ${placements[side]}`}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="d-flex align-items-center justify-content-between border-bottom bg-body p-3">
+        <h2 id={titleId} className="h5 mb-0">{title}</h2>
+        <button type="button" className="btn-close" aria-label="Close drawer" onClick={onClose} />
+      </div>
+      <div className="flex-grow-1 overflow-y-auto p-3">{children}</div>
+    </dialog>,
+    document.body
   );
 }

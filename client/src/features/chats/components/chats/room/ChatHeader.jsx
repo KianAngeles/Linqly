@@ -1,8 +1,9 @@
-﻿import { useRef } from "react";
-import callIcon from "../../../../../assets/icons/call.png";
-import muteIcon from "../../../../../assets/icons/mute.png";
+import { useRef, useState } from "react";
+
+const actionClass = "btn border border-secondary text-body focus-ring focus-ring-secondary btn-sm px-2";
 
 export default function ChatHeader({
+  headingRef,
   username,
   title = "Chat",
   avatarUrl,
@@ -17,97 +18,85 @@ export default function ChatHeader({
   showSettingsToggle = false,
   isSettingsVisible = true,
   onToggleSettings,
-  moreIcon,
   groupCallBanner = null,
 }) {
+  const [failedAvatar, setFailedAvatar] = useState("");
   const lastCallRef = useRef(0);
   const avatarInitial = String(avatarFallbackText || title || username || "?")
     .trim()
     .charAt(0)
-    .toUpperCase();
-  const handleCall = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
+    .toUpperCase() || "?";
+  const settingsLabel = isSettingsVisible ? "Hide chat settings" : "Show chat settings";
+
+  function handleCall() {
     const now = Date.now();
     if (now - lastCallRef.current < 500) return;
     lastCallRef.current = now;
     onCall?.();
-  };
+  }
 
   return (
-    <div className="chat-header-wrap">
-      <div className="d-flex justify-content-between align-items-center mb-2 chat-header-row">
-        <div className="fw-bold d-flex align-items-center gap-2">
-          {showBackButton && (
-            <button
-              type="button"
-              className="chat-header-back-btn"
-              onClick={onBack}
-              aria-label="Back to chats"
-              title="Back to chats"
-            >
-              <span aria-hidden="true">&lt;</span>
-            </button>
-          )}
-          <div className="chat-header-avatar-wrap">
-            {avatarUrl ? (
-              <img src={avatarUrl} alt={`${title} avatar`} className="chat-header-avatar" />
-            ) : (
-              <div
-                className="chat-header-avatar chat-header-avatar-fallback"
-                aria-label={`${title} avatar placeholder`}
-              >
-                {avatarInitial}
-              </div>
-            )}
-            {isOnline && <span className="chat-list-online-dot" />}
-          </div>
-          <span>{title}</span>
-          {isMuted && (
-            <img
-              src={muteIcon}
-              alt="Muted"
-              className="chat-header-muted-icon"
-              width={16}
-              height={16}
-            />
+    <header className="position-relative z-2 flex-shrink-0">
+      <div className="d-flex align-items-center gap-2 border-bottom pb-2 mb-2">
+        {showBackButton && (
+          <button type="button" className={actionClass} onClick={onBack} aria-label="Back to chats" title="Back to chats">
+            <span aria-hidden="true">←</span>
+          </button>
+        )}
+        {avatarUrl && avatarUrl !== failedAvatar ? (
+          <img
+            src={avatarUrl}
+            alt=""
+            width={36}
+            height={36}
+            className="rounded-circle object-fit-cover flex-shrink-0"
+            onError={() => setFailedAvatar(avatarUrl)}
+          />
+        ) : (
+          <svg width="36" height="36" className="rounded-circle bg-body-secondary flex-shrink-0" aria-hidden="true">
+            <text x="50%" y="50%" textAnchor="middle" dominantBaseline="central" fill="currentColor" className="fw-semibold">
+              {avatarInitial}
+            </text>
+          </svg>
+        )}
+        <div className="flex-grow-1 overflow-hidden">
+          <h2 className="h6 mb-0 text-truncate" title={title} tabIndex={-1} ref={headingRef}>{title}</h2>
+          {(isOnline || isMuted) && (
+            <div className="d-flex flex-wrap gap-2 small text-body-secondary">
+              {isOnline && <span>Online</span>}
+              {isMuted && <span>Muted</span>}
+            </div>
           )}
         </div>
-        <div className="d-flex align-items-center gap-2">
+        <div className="d-flex align-items-center gap-1 flex-shrink-0">
+          <span className="small text-body-secondary d-none d-xl-inline me-1">You: {username}</span>
           {showCallButton && (
             <button
               type="button"
-              className="chat-header-call-btn"
-              onPointerDown={handleCall}
+              className={actionClass}
               onClick={handleCall}
               disabled={disableCallButton}
+              aria-label="Start call"
               title="Start call"
             >
-              <img src={callIcon} alt="Start call" />
+              <span aria-hidden="true">☎︎</span>
             </button>
           )}
-          <div className="text-muted small">You: {username}</div>
           {showSettingsToggle && (
             <button
               type="button"
-              className="chat-header-settings-btn"
+              className={actionClass}
               onClick={onToggleSettings}
-              aria-label={
-                isSettingsVisible ? "Hide chat settings" : "Show chat settings"
-              }
-              title={isSettingsVisible ? "Hide chat settings" : "Show chat settings"}
+              aria-label={settingsLabel}
+              aria-expanded={isSettingsVisible}
+              title={settingsLabel}
             >
-              {moreIcon ? (
-                <img src={moreIcon} alt="" aria-hidden="true" />
-              ) : (
-                <span aria-hidden="true">...</span>
-              )}
+              <span aria-hidden="true">…</span>
             </button>
           )}
         </div>
       </div>
       {groupCallBanner}
-    </div>
+    </header>
   );
 }
-

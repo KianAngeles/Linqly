@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { messagesApi } from "../../api/messages.api";
 
 export default function useSharedAttachments({
@@ -6,18 +6,21 @@ export default function useSharedAttachments({
   selectedChatId,
   setShowFindMessage,
 }) {
-  const [attachmentsData, setAttachmentsData] = useState({
+  const empty = useMemo(() => ({
     media: { items: [], loaded: false, loading: false, error: "" },
     files: { items: [], loaded: false, loading: false, error: "" },
     links: { items: [], loaded: false, loading: false, error: "" },
-  });
-  const [showSharedPanel, setShowSharedPanel] = useState("");
-  const [mediaPanels, setMediaPanels] = useState({
-    media: false,
-    files: false,
-    links: false,
-  });
-
+  }), []);
+  const [cache, setCache] = useState(null);
+  const [panel, setPanel] = useState(null);
+  const scope = useMemo(() => ({ selectedChatId, accessToken }), [selectedChatId, accessToken]);
+  const attachmentsData = cache?.scope === scope ? cache.data : empty;
+  const showSharedPanel = panel?.scope === scope ? panel.kind : "";
+  const setShowSharedPanel = useCallback((kind) => setPanel({ scope, kind }), [scope]);
+  const requests = useRef({});
+  useLayoutEffect(() => {
+    return () => { requests.current = {}; };
+  }, [scope]);
   const formatMonthLabel = useCallback((date) => {
     const d = new Date(date);
     if (Number.isNaN(d.getTime())) return "Unknown";
@@ -42,65 +45,29 @@ export default function useSharedAttachments({
     [formatMonthLabel]
   );
 
-  const loadAttachments = useCallback(
-    async (kind, limit = 12) => {
-      if (!selectedChatId || !accessToken) return;
-      setAttachmentsData((prev) => ({
-        ...prev,
-        [kind]: { ...prev[kind], loading: true, error: "" },
-      }));
-      try {
-        const data = await messagesApi.listAttachments(
-          accessToken,
-          selectedChatId,
-          kind,
-          limit
-        );
-        setAttachmentsData((prev) => ({
-          ...prev,
-          [kind]: {
-            items: data.items || [],
-            loaded: true,
-            loading: false,
-            error: "",
-          },
-        }));
-      } catch (e) {
-        setAttachmentsData((prev) => ({
-          ...prev,
-          [kind]: {
-            ...prev[kind],
-            loading: false,
-            error: e.message || "Failed to load",
-          },
-        }));
-      }
-    },
-    [accessToken, selectedChatId]
-  );
-
-  const toggleMediaPanel = useCallback(
-    (kind) => {
-      setMediaPanels((prev) => {
-        const next = { ...prev, [kind]: !prev[kind] };
-        return next;
-      });
-      const entry = attachmentsData[kind];
-      if (entry && !entry.loaded && !entry.loading) {
-        loadAttachments(kind);
-      }
-    },
-    [attachmentsData, loadAttachments]
-  );
-
+  const loadAttachments = useCallback(async (kind) => {
+    const request = {};
+    requests.current[kind] = request;
+    const update = (entry) => {
+      if (requests.current[kind] !== request) return;
+      setCache((prev) => ({ scope, data: { ...(prev?.scope === scope ? prev.data : empty), [kind]: entry } }));
+    };
+    update({ items: [], loading: true, error: "" });
+    try {
+      const data = await messagesApi.listAttachments(accessToken, selectedChatId, kind, 50);
+      update({ items: data.items || [], loading: false, error: "" });
+    } catch (error) {
+      update({ items: [], loading: false, error: error.message || "Failed to load" });
+    }
+  }, [accessToken, selectedChatId, scope, empty]);
   const openSharedPanel = useCallback(
     (kind) => {
       if (!selectedChatId || !accessToken) return;
       setShowSharedPanel(kind);
       setShowFindMessage(false);
-      loadAttachments(kind, 50);
+      loadAttachments(kind);
     },
-    [accessToken, loadAttachments, selectedChatId, setShowFindMessage]
+    [accessToken, loadAttachments, selectedChatId, setShowFindMessage, setShowSharedPanel]
   );
 
   const sharedMediaGroups = useMemo(() => {
@@ -126,13 +93,8 @@ export default function useSharedAttachments({
 
   return {
     attachmentsData,
-    setAttachmentsData,
     showSharedPanel,
     setShowSharedPanel,
-    mediaPanels,
-    setMediaPanels,
-    loadAttachments,
-    toggleMediaPanel,
     openSharedPanel,
     sharedMediaGroups,
     sharedFileGroups,

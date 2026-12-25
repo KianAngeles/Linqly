@@ -1,6 +1,5 @@
 ﻿import acceptCallIcon from "../../../../../assets/icons/chat-panel-icons/accept-call.png";
 import missCallIcon from "../../../../../assets/icons/chat-panel-icons/miss-call.png";
-import "./CallLogMessage.css";
 
 function formatDuration(durationSec) {
   const total = Math.max(0, Number(durationSec) || 0);
@@ -19,7 +18,6 @@ function formatTime(createdAt) {
 
 export default function CallLogMessage({
   status,
-  callType,
   durationSec,
   createdAt,
   onCallBack,
@@ -30,19 +28,19 @@ export default function CallLogMessage({
   const icon = isMissed ? missCallIcon : acceptCallIcon;
 
   return (
-    <div className="call-log-bubble">
-      <div className="call-log-head">
-        <div className={`call-log-icon ${isMissed ? "is-missed" : "is-completed"}`}>
-          <img src={icon} alt={isMissed ? "Missed call" : `${callType || "audio"} call`} />
+    <div className="card mw-100 p-2">
+      <div className="d-flex align-items-center gap-2 mb-2">
+        <div className={isMissed ? "rounded-circle p-1 border border-danger bg-danger-subtle" : "rounded-circle p-1 border bg-body-secondary"}>
+          <img src={icon} width="18" height="18" className="d-block object-fit-contain" alt="" />
         </div>
-        <div className="call-log-info">
-          <div className="call-log-title">{title}</div>
-          <div className="call-log-subtitle">{subtitle}</div>
+        <div>
+          <div className="fw-semibold text-break">{title}</div>
+          <div className="small text-body-secondary">{subtitle}</div>
         </div>
       </div>
       <button
         type="button"
-        className="call-log-callback-btn"
+        className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary text-wrap w-100"
         onClick={onCallBack}
         disabled={!onCallBack}
       >
@@ -51,4 +49,3 @@ export default function CallLogMessage({
     </div>
   );
 }
-

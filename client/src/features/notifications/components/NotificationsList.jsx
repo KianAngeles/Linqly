@@ -1,4 +1,6 @@
-﻿import { GROUP_CALLS_ENABLED } from "../../../shared/constants/featureFlags.js";
+﻿import { useDarkMode } from "../../../shared/ui/theme";
+import NotificationAvatar from "./NotificationAvatar";
+import { GROUP_CALLS_ENABLED } from "../../../shared/constants/featureFlags.js";
 import {
   formatNotificationTime,
   getNotificationMessage,
@@ -13,15 +15,31 @@ export default function NotificationsList({
   onHangoutJoinRequestAction,
   onJoinGroupCall,
   onDismissNotification,
+  loadStatus = "ready",
   emptyText = "No notifications yet",
   className = "",
 }) {
+  const dark = useDarkMode();
+  const primary = dark ? "btn btn-light" : "btn btn-dark";
+  const secondary = dark ? "btn btn-outline-light border-light" : "btn btn-outline-dark border-dark";
+
+  if (loadStatus === "loading") {
+    return (
+      <div role="status" className="d-flex align-items-center justify-content-center gap-2 py-4">
+        <span className="spinner-border spinner-border-sm" aria-hidden="true" />
+        Loading notifications
+      </div>
+    );
+  }
+  if (loadStatus === "error") {
+    return <div role="alert" className="alert alert-secondary m-2">Unable to load notifications.</div>;
+  }
   if (!notifications.length) {
-    return <div className="app-header-notifications-empty">{emptyText}</div>;
+    return <div role="status" className="text-center text-body-secondary p-4">{emptyText}</div>;
   }
 
   return (
-    <div className={`app-header-notifications-list ${className}`.trim()}>
+    <ul className={`list-group list-group-flush ${className}`}>
       {notifications.map((notification) => {
         const actorName =
           notification.actor?.displayName ||
@@ -48,128 +66,70 @@ export default function NotificationsList({
           String(notification._id)
         );
 
-        return (
-          <div
-            key={notification._id}
-            role="button"
-            tabIndex={0}
-            className={`app-header-notification-row ${
-              notification?.isRead === false ? "is-unread" : ""
-            }`.trim()}
-            onClick={() => onRowClick?.(notification)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onRowClick?.(notification);
-              }
-            }}
-          >
-            {avatarUrl ? (
-              <img
-                src={avatarUrl}
-                alt={actorName}
-                className="app-header-notification-avatar"
-              />
-            ) : (
-              <div className="app-header-notification-avatar app-header-notification-avatar-fallback">
-                {String(actorName || "?").charAt(0).toUpperCase()}
-              </div>
-            )}
+        const requestAction = showFriendRequestActions
+          ? onFriendRequestAction
+          : showHangoutJoinRequestActions
+            ? onHangoutJoinRequestAction
+            : null;
+        const unread = notification.isRead === false;
 
-            <div className="app-header-notification-body">
-              <div className="app-header-notification-name">{actorName}</div>
-              <div className="app-header-notification-message">{message}</div>
-              <div className="app-header-notification-time">{timestamp}</div>
-              {showFriendRequestActions && (
-                <div
-                  className="app-header-notification-actions"
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className="btn btn-dark btn-sm app-header-notification-action-btn"
-                    onClick={() =>
-                      onFriendRequestAction?.(notification, "accept")
-                    }
-                    disabled={actionLoading}
-                  >
-                    Accept
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-outline-secondary btn-sm app-header-notification-action-btn"
-                    onClick={() =>
-                      onFriendRequestAction?.(notification, "decline")
-                    }
-                    disabled={actionLoading}
-                  >
-                    Decline
-                  </button>
-                </div>
-              )}
-              {showHangoutJoinRequestActions && (
-                <div
-                  className="app-header-notification-actions"
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className="btn btn-dark btn-sm app-header-notification-action-btn"
-                    onClick={() =>
-                      onHangoutJoinRequestAction?.(notification, "accept")
-                    }
-                    disabled={actionLoading}
-                  >
-                    Accept
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-outline-secondary btn-sm app-header-notification-action-btn"
-                    onClick={() =>
-                      onHangoutJoinRequestAction?.(notification, "decline")
-                    }
-                    disabled={actionLoading}
-                  >
-                    Decline
-                  </button>
-                </div>
-              )}
-              {showGroupCallJoinAction && (
-                <div
-                  className="app-header-notification-actions"
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className="btn btn-dark btn-sm app-header-notification-action-btn"
-                    onClick={() => onJoinGroupCall?.(notification)}
-                    disabled={actionLoading}
-                  >
-                    Join
-                  </button>
-                </div>
-              )}
-            </div>
-            {onDismissNotification && (
+        return (
+          <li key={notification._id} className="list-group-item p-2">
+            <div className="d-flex align-items-start gap-1">
               <button
                 type="button"
-                className="app-header-notification-dismiss"
-                aria-label="Delete notification"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDismissNotification(notification._id);
-                }}
+                className="list-group-item list-group-item-action d-flex gap-2 p-2 rounded border-0 text-start text-body"
+                onClick={() => onRowClick?.(notification)}
               >
-                x
+                <NotificationAvatar name={actorName} src={avatarUrl} />
+                <span className="text-break overflow-hidden">
+                  <span className="d-block fw-semibold">
+                    {actorName}
+                    {unread && (
+                      <span className="badge rounded-pill text-bg-secondary ms-1">Unread</span>
+                    )}
+                  </span>
+                  <span className="d-block small text-body">{message}</span>
+                  <span className="d-block small text-body-secondary">{timestamp}</span>
+                </span>
               </button>
+              {onDismissNotification && (
+                <button
+                  type="button"
+                  className="btn-close flex-shrink-0 p-2"
+                  aria-label="Delete notification"
+                  onClick={() => onDismissNotification(notification._id)}
+                />
+              )}
+            </div>
+            {(requestAction || showGroupCallJoinAction) && (
+              <div className="d-flex flex-wrap gap-2 px-2 pb-1" aria-busy={actionLoading}>
+                <button
+                  type="button"
+                  className={primary}
+                  disabled={actionLoading}
+                  onClick={() => requestAction
+                    ? requestAction(notification, "accept")
+                    : onJoinGroupCall?.(notification)}
+                >
+                  {actionLoading && <span className="spinner-border spinner-border-sm" aria-hidden="true" />}
+                  {requestAction ? "Accept" : "Join"}
+                </button>
+                {requestAction && (
+                  <button
+                    type="button"
+                    className={secondary}
+                    disabled={actionLoading}
+                    onClick={() => requestAction(notification, "decline")}
+                  >
+                    Decline
+                  </button>
+                )}
+              </div>
             )}
-          </div>
+          </li>
         );
       })}
-    </div>
+    </ul>
   );
 }
-

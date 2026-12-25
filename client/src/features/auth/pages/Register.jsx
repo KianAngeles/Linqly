@@ -1,9 +1,9 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "../../../store/AuthContext";
-import { useNavigate, Link, useLocation } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import { usersApi } from "../../../api/users.api";
+import AuthForm, { AuthField, AuthNotice } from "../components/AuthForm";
 import AuthSplitLayout from "../components/AuthSplitLayout";
-import leftArrowIcon from "../../../assets/icons/left-arrow.png";
 import {
   validateDisplayName,
   validateUsername,
@@ -29,7 +29,6 @@ const DIRTY_DEFAULTS = {
 
 export default function Register() {
   const nav = useNavigate();
-  const location = useLocation();
   const { register } = useAuth();
 
   const [displayName, setDisplayName] = useState("");
@@ -38,17 +37,10 @@ export default function Register() {
   const [password, setPassword] = useState("");
   const [gender, setGender] = useState("");
 
-  const [genderOpen, setGenderOpen] = useState(false);
   const [dirty, setDirty] = useState(DIRTY_DEFAULTS);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [usernameStatus, setUsernameStatus] = useState("idle");
   const [err, setErr] = useState("");
-
-  const genderMenuRef = useRef(null);
-  const transition =
-    location?.state?.fromAuth && location?.state?.direction === "left"
-      ? "left"
-      : "";
 
   const normalizedDisplayName = displayName.trim();
   const normalizedUsername = username.trim().toLowerCase();
@@ -59,18 +51,6 @@ export default function Register() {
   const emailError = validateEmail(email);
   const passwordError = validatePassword(password);
   const genderError = validateGender(gender);
-
-  useEffect(() => {
-    if (!genderOpen) return;
-    const onDocClick = (event) => {
-      if (!genderMenuRef.current) return;
-      if (!genderMenuRef.current.contains(event.target)) {
-        setGenderOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, [genderOpen]);
 
   useEffect(() => {
     if (usernameError || !normalizedUsername) {
@@ -180,139 +160,94 @@ export default function Register() {
   return (
     <AuthSplitLayout
       side="right"
-      transition={transition}
       title="Register"
       subtitle="Create your account to get started."
       panelHeading="Join Linqly"
       panelText="Create your profile and start discovering chats, friends, and hangouts."
+      footer={
+        <>
+          Already have an account?{" "}
+          <Link
+            className="link-body-emphasis fw-semibold text-decoration-underline"
+            to="/login"
+            state={{ fromAuth: true, direction: "right" }}
+          >
+            Login
+          </Link>
+        </>
+      }
     >
-      <Link className="auth-form-back auth-form-back-right" to="/">
-        <img src={leftArrowIcon} alt="" aria-hidden="true" className="auth-form-back-icon" />
-        Back
-      </Link>
-      {err && <div className="auth-register-top-error">{err}</div>}
-      <form onSubmit={onSubmit} noValidate>
-        <div className="mb-3">
-          <label className="form-label">Display Name</label>
-          <input
-            className="form-control"
-            value={displayName}
-            onChange={(e) => {
-              setDisplayName(e.target.value);
-              markDirty("displayName");
-            }}
-          />
-          {displayNameState ? (
-            <div className={`auth-field-state is-${displayNameState.type}`}>{displayNameState.text}</div>
-          ) : null}
-        </div>
-
-        <div className="mb-3">
-          <label className="form-label">Username</label>
-          <input
-            className="form-control"
-            value={username}
-            onChange={(e) => {
-              setUsername(String(e.target.value || "").toLowerCase());
-              markDirty("username");
-            }}
-          />
-          {usernameState ? (
-            <div className={`auth-field-state is-${usernameState.type}`}>{usernameState.text}</div>
-          ) : null}
-        </div>
-
-        <div className="mb-3">
-          <label className="form-label">Email</label>
-          <input
-            className="form-control"
-            value={email}
-            onChange={(e) => {
-              setEmail(e.target.value);
-              markDirty("email");
-            }}
-          />
-          {emailState ? (
-            <div className={`auth-field-state is-${emailState.type}`}>{emailState.text}</div>
-          ) : null}
-        </div>
-
-        <div className="mb-3">
-          <label className="form-label">Password</label>
-          <input
-            type="password"
-            className="form-control"
-            value={password}
-            onChange={(e) => {
-              setPassword(e.target.value);
-              markDirty("password");
-            }}
-          />
-          {passwordState ? (
-            <div className={`auth-field-state is-${passwordState.type}`}>{passwordState.text}</div>
-          ) : null}
-        </div>
-
-        <div className="mb-3">
-          <label className="form-label">Gender</label>
-          <div className="auth-custom-select" ref={genderMenuRef}>
-            <button
-              type="button"
-              className={`auth-custom-select-trigger ${genderOpen ? "is-open" : ""}`}
-              onClick={() => setGenderOpen((prev) => !prev)}
-              aria-haspopup="listbox"
-              aria-expanded={genderOpen}
-            >
-              {gender || "Select gender"}
-            </button>
-            {genderOpen && (
-              <div className="auth-custom-select-menu" role="listbox">
-                <button
-                  type="button"
-                  className={`auth-custom-select-option ${gender === "Male" ? "is-selected" : ""}`}
-                  onClick={() => {
-                    setGender("Male");
-                    setGenderOpen(false);
-                    markDirty("gender");
-                  }}
-                >
-                  Male
-                </button>
-                <button
-                  type="button"
-                  className={`auth-custom-select-option ${gender === "Female" ? "is-selected" : ""}`}
-                  onClick={() => {
-                    setGender("Female");
-                    setGenderOpen(false);
-                    markDirty("gender");
-                  }}
-                >
-                  Female
-                </button>
-              </div>
-            )}
-          </div>
-          {genderState ? (
-            <div className={`auth-field-state is-${genderState.type}`}>{genderState.text}</div>
-          ) : null}
-        </div>
-
-        <button className="btn btn-auth-primary" disabled={!canSubmit}>
-          Create account
-        </button>
-      </form>
-      <div className="mt-3">
-        Already have an account?{" "}
-        <Link
-          className="auth-inline-link"
-          to="/login"
-          state={{ fromAuth: true, direction: "right" }}
+      {err && <AuthNotice error>{err}</AuthNotice>}
+      <AuthForm onSubmit={onSubmit} submitLabel="Create account" disabled={!canSubmit}>
+        <AuthField
+          id="displayName"
+          label="Display Name"
+          autoComplete="name"
+          required
+          feedback={displayNameState}
+          value={displayName}
+          onChange={(e) => {
+            setDisplayName(e.target.value);
+            markDirty("displayName");
+          }}
+        />
+        <AuthField
+          id="username"
+          label="Username"
+          autoComplete="username"
+          autoCapitalize="none"
+          required
+          feedback={usernameStatus === "checking" && !usernameError
+            ? { text: "Checking availability..." }
+            : usernameState}
+          value={username}
+          onChange={(e) => {
+            setUsername(String(e.target.value || "").toLowerCase());
+            markDirty("username");
+          }}
+        />
+        <AuthField
+          id="email"
+          label="Email"
+          inputMode="email"
+          autoComplete="email"
+          required
+          feedback={emailState}
+          value={email}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            markDirty("email");
+          }}
+        />
+        <AuthField
+          id="password"
+          label="Password"
+          type="password"
+          autoComplete="new-password"
+          required
+          feedback={passwordState}
+          value={password}
+          onChange={(e) => {
+            setPassword(e.target.value);
+            markDirty("password");
+          }}
+        />
+        <AuthField
+          id="gender"
+          label="Gender"
+          required
+          feedback={genderState}
+          value={gender}
+          onChange={(e) => {
+            setGender(e.target.value);
+            markDirty("gender");
+          }}
         >
-          Login
-        </Link>
-      </div>
+          <option value="" disabled>Select gender</option>
+          <option value="Male">Male</option>
+          <option value="Female">Female</option>
+        </AuthField>
+      </AuthForm>
     </AuthSplitLayout>
   );
 }
-
-

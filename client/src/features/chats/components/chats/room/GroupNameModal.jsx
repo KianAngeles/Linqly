@@ -1,46 +1,20 @@
-export default function GroupNameModal({
-  isOpen,
-  isGroupChat,
-  isHangoutChat,
-  isGroupAdmin,
-  groupNameDraft,
-  onGroupNameDraftChange,
-  onSave,
-  onClose,
-}) {
-  if (!isOpen || !isGroupChat) return null;
+import { useState } from "react";
+import { SettingsDialog } from "./SettingsControls";
 
+export default function GroupNameModal({ name, onSave, onClose, busy, error }) {
+  const [draft, setDraft] = useState(name || "");
   return (
-    <div className="chat-modal-overlay">
-      <div className="chat-modal">
-        <div className="chat-modal-header">
-          <div className="fw-semibold">Change group name</div>
-          <button
-            type="button"
-            className="chat-modal-close"
-            onClick={onClose}
-          >
-            x
-          </button>
+    <SettingsDialog title="Change group name" onClose={onClose} busy={busy} error={error}>
+      <form className="d-flex flex-column gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        onSave(draft);
+      }}>
+        <input autoFocus className="form-control" aria-label="Group name" value={draft} onChange={(event) => setDraft(event.target.value)} />
+        <div className="d-flex justify-content-end gap-2">
+          <button type="button" className="btn border border-secondary text-body focus-ring focus-ring-secondary" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-dark">Save</button>
         </div>
-        <div className="d-flex gap-2">
-          <input
-            className="form-control form-control-sm"
-            value={groupNameDraft}
-            onChange={onGroupNameDraftChange}
-            disabled={isHangoutChat && !isGroupAdmin}
-          />
-          {(!isHangoutChat || isGroupAdmin) && (
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={onSave}
-            >
-              Save
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
+      </form>
+    </SettingsDialog>
   );
 }

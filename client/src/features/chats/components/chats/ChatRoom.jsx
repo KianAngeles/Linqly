@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-
 export default function ChatRoom({
   selectedChatId,
+  emptyContent,
+  messagesLoading,
   header,
   topContent,
   messageList,
@@ -9,74 +9,34 @@ export default function ChatRoom({
   replyPreview,
   composerTopContent,
   composer,
-  messageCount = 0,
-  onStickToBottomChange,
-  onReachTop,
+  viewportRef,
+  onTimelineScroll,
 }) {
-  const listRef = useRef(null);
-  const [stickToBottom, setStickToBottom] = useState(true);
-  const topTriggeredRef = useRef(false);
-
-  const scrollToBottom = () => {
-    const el = listRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  };
-
-  const handleScroll = () => {
-    const el = listRef.current;
-    if (!el) return;
-    if (el.scrollTop <= 4) {
-      if (!topTriggeredRef.current) {
-        topTriggeredRef.current = true;
-        onReachTop?.();
-      }
-    } else if (topTriggeredRef.current) {
-      topTriggeredRef.current = false;
-    }
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const atBottom = distance < 24;
-    setStickToBottom(atBottom);
-    onStickToBottomChange?.(atBottom);
-  };
-
-  useEffect(() => {
-    if (stickToBottom) {
-      scrollToBottom();
-    }
-  }, [messageCount, stickToBottom]);
-
-  useEffect(() => {
-    setStickToBottom(true);
-    onStickToBottomChange?.(true);
-    topTriggeredRef.current = false;
-    requestAnimationFrame(scrollToBottom);
-  }, [selectedChatId]);
-
   return (
-    <div className="border rounded p-2 chat-room-panel">
+    <section aria-label="Conversation" className="h-100 d-flex flex-column overflow-hidden position-relative border rounded-3 bg-body p-2">
       {!selectedChatId ? (
-        <div className="text-muted">Select a chat to start.</div>
+        emptyContent || <p className="text-body-secondary mb-0">Select a chat to start.</p>
       ) : (
         <>
           {header}
           {topContent}
           <div
-            ref={listRef}
-            className=" rounded p-2 mb-2 message-list chat-room-messages"
-            style={{ overflowY: "auto" }}
-            onScroll={handleScroll}
+            ref={viewportRef}
+            data-message-viewport
+            className="rounded p-2 mb-2 flex-grow-1 position-relative z-1 overflow-y-auto"
+            aria-busy={messagesLoading}
+            onScroll={onTimelineScroll}
           >
-            {messageList}
+            {messagesLoading ? <p role="status" className="text-body-secondary">Loading messages…</p> : messageList}
           </div>
           {typingIndicator}
-          <div className="chat-composer-area">
+          <div className="border-top pt-2 flex-shrink-0">
             {replyPreview}
             {composerTopContent}
             {composer}
           </div>
         </>
       )}
-    </div>
+    </section>
   );
 }

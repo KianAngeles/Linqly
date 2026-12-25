@@ -35,22 +35,10 @@ export default function useFindInChat({ visibleMessages }) {
     return parts;
   }
 
-  function jumpToMessage(messageId) {
-    if (!messageId) return;
-    const el = document.getElementById(`msg-${messageId}`);
-    if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
-    el.classList.add("msg-jump-highlight");
-    setTimeout(() => {
-      el.classList.remove("msg-jump-highlight");
-    }, 1600);
-  }
-
   return {
     findQuery,
     setFindQuery,
     findResults,
     highlightMatches,
-    jumpToMessage,
   };
 }

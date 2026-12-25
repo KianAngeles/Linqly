@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../../store/AuthContext";
 import { friendsApi } from "../api/friends.api";
@@ -14,154 +14,472 @@ import addFriendIcon from "../../../assets/icons/friends-icons/add-friend.png";
 import pendingIcon from "../../../assets/icons/friends-icons/pending.png";
 import peopleWavingIcon from "../../../assets/icons/friends-icons/people-waving.png";
 import emptyMailIcon from "../../../assets/icons/friends-icons/empty-mail.png";
-import "./Friends.css";
+import { useDarkMode } from "../../../shared/ui/theme";
+import NotificationAvatar from "../../notifications/components/NotificationAvatar";
 
-function SearchAction({ u, onAdd, onAccept, onReject }) {
-  if (u.relationship === "friends")
-    return <span className="friends-status-badge">Friends</span>;
+const SEARCH_LIMIT = 8;
 
-  if (u.relationship === "pending_outgoing")
-    return (
-      <span className="friends-pending-badge">
-        <img src={pendingIcon} alt="" />
-        Pending
-      </span>
-    );
+function avatarUrl(url) {
+  return !url || /^https?:\/\//.test(url) ? url : API_BASE + url;
+}
 
-  if (u.relationship === "pending_incoming")
-    return (
-      <>
-        <button
-          type="button"
-          className="btn btn-dark btn-sm"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (onAccept) onAccept(u.id);
-          }}
-        >
-          Accept
-        </button>
-        <button
-          type="button"
-          className="btn btn-outline-secondary btn-sm"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (onReject) onReject(u.id);
-          }}
-        >
-          Decline
-        </button>
-      </>
-    );
+function usernameOf(person) {
+  return String(person.username || "").replace(/^@+/, "");
+}
 
-  if (u.relationship === "blocked")
-    return <span className="badge bg-dark">Blocked</span>;
+function nameOf(person) {
+  return person.displayName || person.name || usernameOf(person) || "User";
+}
 
+function Loading({ children }) {
   return (
-    <button
-      type="button"
-      className="friends-add-btn"
-      onClick={() => onAdd(u.id)}
+    <div
+      role="status"
+      className="d-flex justify-content-center align-items-center gap-2 py-3 small text-body-secondary"
     >
-      <img src={addFriendIcon} alt="" />
-      Add Friend
-    </button>
+      <span className="spinner-border spinner-border-sm" aria-hidden="true" />
+      {children}
+    </div>
   );
 }
 
-function calcAge(birthday) {
-  const date = new Date(birthday);
-  if (Number.isNaN(date.getTime())) return null;
-  const now = new Date();
-  let age = now.getFullYear() - date.getFullYear();
-  const monthDiff = now.getMonth() - date.getMonth();
-  if (monthDiff < 0 || (monthDiff === 0 && now.getDate() < date.getDate())) {
-    age -= 1;
-  }
-  return Math.max(age, 0);
+function SearchField({ label, value, onChange }) {
+  return (
+    <div className="input-group mb-3">
+      <span className="input-group-text bg-light">
+        <img src={searchIcon} width="16" height="16" alt="" />
+      </span>
+      <input
+        type="search"
+        className="form-control"
+        placeholder={label}
+        aria-label={label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  );
 }
 
+function EmptyList({ icon, children }) {
+  return (
+    <div className="text-center text-body-secondary py-4">
+      <img
+        src={icon}
+        width="96"
+        height="96"
+        alt=""
+        className="object-fit-contain bg-light rounded-circle p-2 mb-3 mx-auto"
+      />
+      <p className="small mb-0">{children}</p>
+    </div>
+  );
+}
+
+function ProfilePreview({ person, previewing, count, onBack, onProfile, primary }) {
+  const name = nameOf(person);
+  const online = person.isOnline ?? !previewing;
+  const joined = person.createdAt
+    ? new Date(person.createdAt).toLocaleString("en-US", { month: "short", year: "numeric" })
+    : "\u2014";
+  return (
+    <section
+      className="card bg-body shadow-none rounded-4 text-center text-break"
+      aria-label="Profile preview"
+    >
+      <div className="card-body">
+        {previewing && (
+          <button
+            type="button"
+            className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary mb-3 d-block"
+            onClick={onBack}
+          >
+            Back
+          </button>
+        )}
+        {person.avatarUrl ? (
+          <img
+            src={avatarUrl(person.avatarUrl)}
+            width="88"
+            height="88"
+            className="rounded-circle object-fit-cover mx-auto"
+            alt=""
+          />
+        ) : (
+          <svg
+            width="88"
+            height="88"
+            className="rounded-circle mx-auto bg-body-secondary fs-2 fw-semibold"
+            aria-hidden="true"
+          >
+            <text
+              x="50%"
+              y="50%"
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill="currentColor"
+            >
+              {name.charAt(0).toUpperCase()}
+            </text>
+          </svg>
+        )}
+        <h2 className="h5 fw-semibold mt-3 mb-1">{name}</h2>
+        <div className="small text-body-secondary">@{usernameOf(person) || "user"}</div>
+        <p className="small mt-3 mb-3">{person.bio || "No bio yet."}</p>
+        <dl className="border-top pt-3 small d-flex justify-content-around gap-2 flex-wrap">
+          {Object.entries({
+            Friends: Number.isFinite(person.friendsCount) ? person.friendsCount : count,
+            Joined: joined,
+            Status: online ? "Online" : "Offline",
+          }).map(([label, value]) => (
+            <div key={label}>
+              <dt className="fw-normal text-body-secondary">{label}</dt>
+              <dd className="fw-semibold mb-0">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <button
+          type="button"
+          className={primary + " w-100"}
+          onClick={() => onProfile(person)}
+          disabled={!usernameOf(person)}
+        >
+          View Full Profile
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function FriendRow({ friend, selected, busy, onSelect, onProfile, onMessage, onConfirm }) {
+  const toggle = useRef(null);
+  const name = friend.username || nameOf(friend);
+  return (
+    <li
+      className={`list-group-item d-flex align-items-center gap-1 px-0 ${selected ? "bg-body-tertiary" : ""}`}
+    >
+      <button
+        type="button"
+        className="btn focus-ring focus-ring-secondary d-flex align-items-center text-body flex-grow-1 col-1 justify-content-start text-start gap-2 p-1"
+        aria-pressed={selected}
+        onClick={() => onSelect(selected ? null : friend.id)}
+      >
+        <span className="position-relative flex-shrink-0">
+          <NotificationAvatar name={name} src={avatarUrl(friend.avatarUrl)} />
+          {friend.isOnline && (
+            <span className="position-absolute bottom-0 end-0 p-1 text-bg-dark border border-light rounded-circle">
+              <span className="visually-hidden">Online</span>
+            </span>
+          )}
+        </span>
+        <span className="text-truncate" title={name}>
+          {name}
+        </span>
+      </button>
+      <button
+        type="button"
+        className="btn btn-light p-2 rounded-circle"
+        aria-label={"Message " + name}
+        disabled={busy}
+        onClick={() => onMessage(friend.id)}
+      >
+        {busy ? (
+          <span className="spinner-border spinner-border-sm" />
+        ) : (
+          <img src={chatBubbleIcon} width="18" height="18" alt="" />
+        )}
+      </button>
+      <div className="dropdown">
+        <button
+          type="button"
+          ref={toggle}
+          className="btn btn-light p-2 rounded-circle"
+          aria-label={"More options for " + name}
+          data-bs-toggle="dropdown"
+          aria-expanded="false"
+          disabled={busy}
+        >
+          <img src={vertiMoreIcon} width="18" height="18" alt="" />
+        </button>
+        <ul className="dropdown-menu dropdown-menu-end shadow-sm">
+          <li>
+            <button
+              type="button"
+              className="dropdown-item"
+              disabled={!friend.username}
+              onClick={() => onProfile(friend)}
+            >
+              View Profile
+            </button>
+          </li>
+          {["Unfriend", "Block"].map((action) => (
+            <li key={action}>
+              <button
+                type="button"
+                className="dropdown-item"
+                onClick={() => onConfirm({ action, friend, trigger: toggle.current })}
+              >
+                {action}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </li>
+  );
+}
+
+function ConfirmAction({ confirmation, onCancel, onConfirm }) {
+  const dialog = useRef(null);
+  const { action, friend, trigger } = confirmation;
+  useEffect(() => {
+    const element = dialog.current;
+    element.showModal();
+    return () => {
+      element.close();
+      if (trigger?.disabled) document.getElementById("friend-list")?.focus();
+      else trigger?.focus();
+    };
+  }, [trigger]);
+  return (
+    <dialog
+      className="bg-body text-body p-0 border rounded-4 shadow col-11 col-sm-8 col-lg-5 col-xl-4"
+      ref={dialog}
+      aria-labelledby="confirm-title"
+      onCancel={onCancel}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+    >
+      <div className="p-3 p-sm-4">
+        <div className="d-flex gap-3 align-items-start">
+          <h2 id="confirm-title" className="h5 text-break">
+            {action} {friend.username}?
+          </h2>
+          <button
+            type="button"
+            className="btn-close ms-auto flex-shrink-0"
+            aria-label="Close"
+            onClick={onCancel}
+          />
+        </div>
+        <p className="text-body-secondary">
+          {action === "Block"
+            ? "This user will no longer be able to interact with you."
+            : "You'll be removed from each other's friends list."}
+        </p>
+        <div className="d-flex flex-wrap gap-2 justify-content-end">
+          <button type="button" className="btn border border-secondary text-body focus-ring focus-ring-secondary" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-dark border-secondary"
+            onClick={() => onConfirm(action === "Block" ? "block" : "remove", friend.id)}
+          >
+            {action}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+function RelationshipRow({
+  person,
+  status = person.relationship,
+  sent = false,
+  busy,
+  onProfile,
+  onAction,
+  primary,
+  secondary,
+}) {
+  const name = nameOf(person);
+  function button(action, label, classes) {
+    return (
+      <button
+        type="button"
+        className={classes + " d-inline-flex align-items-center gap-2"}
+        disabled={busy}
+        onClick={() => onAction(action, person.id)}
+      >
+        {action === "request" && (
+          <img
+            width="18"
+            height="18"
+            className="bg-white rounded-circle"
+            src={addFriendIcon}
+            alt=""
+          />
+        )}
+        {label}
+      </button>
+    );
+  }
+  let actions;
+  switch (status) {
+    case "friends":
+    case "blocked":
+      actions = (
+        <span className="badge text-bg-secondary rounded-pill">
+          {status === "friends" ? "Friends" : "Blocked"}
+        </span>
+      );
+      break;
+    case "pending_outgoing":
+      actions = (
+        <>
+          <span className="badge rounded-pill bg-body-secondary text-body">
+            <img
+              src={pendingIcon}
+              className="d-inline-block bg-white rounded-circle me-1"
+              width="16"
+              height="16"
+              alt=""
+            />
+            Pending
+          </span>
+          {sent && button("cancel", "Cancel", secondary)}
+        </>
+      );
+      break;
+    case "pending_incoming":
+      actions = (
+        <>
+          {button("accept", "Accept", primary)}
+          {button("reject", "Decline", secondary)}
+        </>
+      );
+      break;
+    default:
+      actions = button("request", "Add Friend", primary);
+  }
+  return (
+    <li className="list-group-item px-0 py-3">
+      <button
+        className="btn focus-ring focus-ring-secondary d-flex align-items-center w-100 p-1 justify-content-start text-start text-body gap-2"
+        type="button"
+        disabled={!person.username}
+        onClick={() => onProfile(person)}
+      >
+        <NotificationAvatar name={name} src={avatarUrl(person.avatarUrl)} />
+        <span className="text-truncate lh-sm text-start">
+          <span className="d-block text-truncate" title={name}>
+            {name}
+          </span>
+          <span className="d-block text-truncate fw-normal text-body-secondary small">
+            @{usernameOf(person) || "user"}
+          </span>
+          <span className="d-flex align-items-center fw-normal small mt-1">
+            <img
+              src={friendsIcon}
+              className="d-inline-block bg-white rounded-circle me-1"
+              width="16"
+              height="16"
+              alt=""
+            />
+            {person.mutualFriendsCount ?? 0} mutual friends
+          </span>
+        </span>
+      </button>
+      <div className="d-flex flex-wrap align-items-center gap-2 mt-2">
+        {actions}
+        {busy && (
+          <span className="spinner-border spinner-border-sm" role="status">
+            <span className="visually-hidden">Updating</span>
+          </span>
+        )}
+      </div>
+    </li>
+  );
+}
 export default function Friends() {
   const { accessToken, user } = useAuth();
   const navigate = useNavigate();
-
-  const [query, setQuery] = useState("");
-  const [searchResults, setSearchResults] = useState([]);
-  const [searchPage, setSearchPage] = useState(1);
-  const [searchTotal, setSearchTotal] = useState(0);
+  const isDark = useDarkMode();
+  const primary = isDark ? "btn btn-light" : "btn btn-dark";
+  const secondary = isDark
+    ? "btn btn-outline-light border-light"
+    : "btn btn-outline-dark border-dark";
+  const [list, setList] = useState(null);
+  const { friends = [], pendingIncoming = [], pendingOutgoing = [] } = list || {};
   const [friendsQuery, setFriendsQuery] = useState("");
   const [activeTab, setActiveTab] = useState("requests");
-
-  const [friends, setFriends] = useState([]);
-  const [pendingIncoming, setPendingIncoming] = useState([]);
-  const [pendingOutgoing, setPendingOutgoing] = useState([]);
+  const [query, setQuery] = useState("");
+  const [searchPage, setSearchPage] = useState(1);
+  const [results, setResults] = useState(null);
+  const [err, setErr] = useState("");
   const [selectedFriendId, setSelectedFriendId] = useState(null);
   const [previewUserData, setPreviewUserData] = useState(null);
-  const [menuOpenFor, setMenuOpenFor] = useState(null);
-  const [confirmUnfriend, setConfirmUnfriend] = useState(null);
-  const [confirmBlock, setConfirmBlock] = useState(null);
+  const [confirmation, setConfirmation] = useState(null);
+  const [pending, setPending] = useState(new Set());
+  const requests = useRef(new Set());
+  const searchVersion = useRef(0);
+  const listVersion = useRef(0);
 
-  const [err, setErr] = useState("");
-
-  async function loadList() {
-    const data = await friendsApi.list(accessToken);
-    setFriends(data.friends);
-    setPendingIncoming(data.pendingIncoming);
-    setPendingOutgoing(data.pendingOutgoing);
-  }
-
-  useEffect(() => {
-    if (!accessToken) return;
-    loadList().catch((e) => setErr(e.message));
+  const loadList = useCallback(async () => {
+    const version = ++listVersion.current;
+    try {
+      const data = await friendsApi.list(accessToken);
+      if (version === listVersion.current) setList(data);
+    } catch (e) {
+      if (version === listVersion.current) setErr(e.message);
+    }
   }, [accessToken]);
 
-  const SEARCH_LIMIT = 8;
+  useEffect(() => {
+    if (accessToken) loadList();
+  }, [accessToken, loadList]);
 
-  const fetchSearch = async (nextPage = 1) => {
-    if (!query.trim()) {
-      setSearchResults([]);
-      setSearchTotal(0);
-      return;
+  const fetchSearch = useCallback(async () => {
+    if (!query.trim()) return;
+    const version = ++searchVersion.current;
+    try {
+      const data = await usersApi.search(accessToken, query, searchPage, SEARCH_LIMIT);
+      if (version === searchVersion.current) setResults(data);
+    } catch (e) {
+      if (version === searchVersion.current) setErr(e.message);
     }
-    const data = await usersApi.search(accessToken, query, nextPage, SEARCH_LIMIT);
-    setSearchResults(data.users || []);
-    setSearchTotal(Number.isFinite(data.total) ? data.total : data.users?.length || 0);
-  };
+  }, [accessToken, query, searchPage]);
+
+  useEffect(() => {
+    if (!accessToken || !query.trim()) return;
+    const timer = setTimeout(fetchSearch, 300);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [accessToken, fetchSearch, query]);
+
+  const refresh = useCallback(async () => {
+    const version = searchVersion.current;
+    await loadList();
+    if (version === searchVersion.current) await fetchSearch();
+  }, [loadList, fetchSearch]);
 
   useEffect(() => {
     if (!accessToken) return;
-
-    const refresh = async () => {
-      await loadList();
-      if (query.trim()) {
-        await fetchSearch(searchPage);
-      }
-    };
-
     socket.on("friends:request", refresh);
     socket.on("friends:accepted", refresh);
-
     return () => {
       socket.off("friends:request", refresh);
       socket.off("friends:accepted", refresh);
     };
-  }, [accessToken, query, searchPage]);
+  }, [accessToken, refresh]);
 
   useEffect(() => {
     if (!accessToken) return;
     const handlePresence = ({ userId, isOnline }) => {
       if (!userId) return;
-      setFriends((prev) =>
-        prev.map((x) =>
-          String(x.user?.id) === String(userId)
-            ? { ...x, user: { ...x.user, isOnline: !!isOnline } }
-            : x
-        )
+      const update = (person) =>
+        person && String(person.id) === String(userId)
+          ? { ...person, isOnline: !!isOnline }
+          : person;
+      setList(
+        (prev) =>
+          prev && { ...prev, friends: prev.friends.map((x) => ({ ...x, user: update(x.user) })) },
       );
-      setPreviewUserData((prev) => {
-        if (!prev || String(prev.id) !== String(userId)) return prev;
-        return { ...prev, isOnline: !!isOnline };
-      });
+      setPreviewUserData(update);
     };
     socket.on("presence:update", handlePresence);
     return () => {
@@ -169,139 +487,66 @@ export default function Friends() {
     };
   }, [accessToken]);
 
-  useEffect(() => {
-    if (!accessToken) return;
-    const q = query.trim();
-    setSearchPage(1);
-    if (!q) {
-      setSearchResults([]);
-      setSearchTotal(0);
-      return;
-    }
-    const t = setTimeout(() => {
-      fetchSearch(1).catch((e) => setErr(e.message));
-    }, 300);
-    return () => clearTimeout(t);
-  }, [accessToken, query]);
-
-  useEffect(() => {
-    if (!accessToken) return;
-    if (!query.trim()) return;
-    fetchSearch(searchPage).catch((e) => setErr(e.message));
-  }, [accessToken, searchPage]);
-
-  async function sendRequest(userId) {
-    setErr("");
-    try {
-      await friendsApi.request(accessToken, userId);
-      await loadList();
-      // refresh search results so badges update
-      if (query.trim()) {
-        await fetchSearch(searchPage);
-      }
-    } catch (e) {
-      setErr(e.message);
-    }
+  function selectFriend(id) {
+    setSelectedFriendId(id);
+    setPreviewUserData(null);
   }
 
-  async function accept(userId) {
+  async function perform(action, userId) {
+    if (!userId || requests.current.has(userId)) return;
+    requests.current.add(userId);
+    setPending(new Set(requests.current));
     setErr("");
+    setConfirmation(null);
     try {
-      await friendsApi.accept(accessToken, userId);
-      await loadList();
-      if (query.trim()) {
-        await fetchSearch(searchPage);
-      }
-    } catch (e) {
-      setErr(e.message);
-    }
-  }
-
-  async function reject(userId) {
-    setErr("");
-    try {
-      await friendsApi.reject(accessToken, userId);
-      await loadList();
-      if (query.trim()) {
-        await fetchSearch(searchPage);
-      }
-    } catch (e) {
-      setErr(e.message);
-    }
-  }
-
-  async function cancel(userId) {
-    setErr("");
-    try {
-      await friendsApi.cancel(accessToken, userId);
-      await loadList();
-      // refresh search results so badges update
-      if (query.trim()) {
-        await fetchSearch(searchPage);
-      }
-    } catch (e) {
-      setErr(e.message);
-    }
-  }
-
-  async function removeFriend(userId) {
-    setErr("");
-    try {
-      await friendsApi.remove(accessToken, userId);
-      await loadList();
-      // refresh search results so badges update
-      if (query.trim()) {
-        await fetchSearch(searchPage);
-      }
-    } catch (e) {
-      setErr(e.message);
-    }
-  }
-
-  async function blockFriend(userId) {
-    try {
-      await friendsApi.block(accessToken, userId);
-      await loadList();
-    } catch (e) {
-      setErr(e.message);
-    }
-  }
-
-  async function messageFriend(userId) {
-    if (!userId) return;
-    setErr("");
-    try {
-      const data = await chatsApi.createDirect(accessToken, userId);
-      const nextId = String(data?.chatId || "");
-      if (!nextId) {
-        navigate("/app/chats");
+      if (action === "message") {
+        const { chatId } = await chatsApi.createDirect(accessToken, userId);
+        navigate(chatId ? `/app/chats/${chatId}` : "/app/chats");
         return;
       }
-      navigate(`/app/chats/${nextId}`);
+      await friendsApi[action](accessToken, userId);
+      if ((action === "block" || action === "remove") && selectedFriendId === userId)
+        selectFriend(null);
+      await refresh();
     } catch (e) {
       setErr(e.message);
+    } finally {
+      requests.current.delete(userId);
+      setPending(new Set(requests.current));
     }
   }
 
-  const resolveAvatarUrl = (rawUrl) => {
-    if (!rawUrl) return "";
-    if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) return rawUrl;
-    return `${API_BASE}${rawUrl}`;
-  };
+  function showProfile(person) {
+    const username = usernameOf(person);
+    if (username) navigate(`/app/profile/${username}`);
+  }
 
-  const filteredFriends = friends.filter((x) => {
-    if (!friendsQuery.trim()) return true;
-    const label = String(x.user?.username || x.user?.email || "").toLowerCase();
-    return label.includes(friendsQuery.trim().toLowerCase());
-  });
+  const selected = friends.find((x) => x.user?.id === selectedFriendId)?.user;
+  const username = usernameOf(selected || {});
+  useEffect(() => {
+    if (!username || !accessToken) return;
+    let cancelled = false;
+    usersApi
+      .getByUsername(accessToken, username)
+      .then((data) => {
+        if (!cancelled) setPreviewUserData(data?.user || null);
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewUserData(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, username]);
 
-  const selectedFriend = friends.find((x) => String(x.user?.id) === String(selectedFriendId));
-  const previewUser = previewUserData || selectedFriend?.user || user || {};
-  const isPreviewingFriend = !!selectedFriendId;
-  const searchTotalPages = Math.max(
-    1,
-    Math.ceil(searchTotal / SEARCH_LIMIT)
+  const filteredFriends = friends.filter((x) =>
+    String(x.user?.username || x.user?.email || "")
+      .toLowerCase()
+      .includes(friendsQuery.trim().toLowerCase()),
   );
+  const searchResults = results?.users || [];
+  const searchTotal = Number.isFinite(results?.total) ? results.total : searchResults.length;
+  const searchTotalPages = Math.max(1, Math.ceil(searchTotal / SEARCH_LIMIT));
   const clampedSearchPage = Math.min(searchPage, searchTotalPages);
   const searchPageButtons = useMemo(() => {
     if (searchTotalPages <= 5) {
@@ -324,740 +569,219 @@ export default function Friends() {
     pages.push(searchTotalPages);
     return pages;
   }, [searchTotalPages, clampedSearchPage]);
-  const displayName =
-    previewUser?.displayName ||
-    previewUser?.name ||
-    (previewUser?.username ? previewUser.username.replace(/^@/, "") : "User");
-  const usernameClean = previewUser?.username ? String(previewUser.username).replace(/^@+/, "") : "";
-  const handle = usernameClean ? `@${usernameClean}` : "@user";
-  const avatarSrc = resolveAvatarUrl(previewUser?.avatarUrl || "");
-  const bioText = previewUser?.bio ? String(previewUser.bio) : "";
-  const isOnline =
-    typeof previewUser?.isOnline === "boolean" ? previewUser.isOnline : !isPreviewingFriend;
-  const friendsCount = Number.isFinite(previewUser?.friendsCount)
-    ? previewUser.friendsCount
-    : friends.length;
-  const joinedLabel = previewUser?.createdAt
-    ? new Date(previewUser.createdAt).toLocaleString("en-US", {
-        month: "short",
-        year: "numeric",
-      })
-    : "";
-
-  useEffect(() => {
-    if (!accessToken) return;
-    if (!selectedFriendId) {
-      setPreviewUserData(null);
-      return;
-    }
-    const friend = selectedFriend?.user;
-    const uname = friend?.username ? String(friend.username).replace(/^@+/, "") : "";
-    if (!uname) {
-      setPreviewUserData(null);
-      return;
-    }
-    let cancelled = false;
-    usersApi
-      .getByUsername(accessToken, uname)
-      .then((data) => {
-        if (cancelled) return;
-        if (data?.user) setPreviewUserData(data.user);
-      })
-      .catch(() => {
-        if (!cancelled) setPreviewUserData(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [accessToken, selectedFriendId, selectedFriend]);
+  function changeSearch(value, page = 1) {
+    searchVersion.current++;
+    setQuery(value);
+    setSearchPage(page);
+    setResults(null);
+    setErr("");
+  }
+  function renderPerson(person, status, sent = false) {
+    return (
+      <RelationshipRow
+        key={person.id}
+        person={person}
+        status={status}
+        sent={sent}
+        busy={pending.has(person.id)}
+        onProfile={showProfile}
+        onAction={perform}
+        primary={primary}
+        secondary={secondary}
+      />
+    );
+  }
 
   return (
-    <div className="container-fluid py-4 friends-page">
-      <h3 className="fw-bold mb-3">Friends</h3>
-      {err && <div className="alert alert-danger">{err}</div>}
-
-      <div className="row g-4">
-        <div className="col-12 col-lg-3">
-          <div className="friends-card">
-            <div className="friends-profile">
-              <div className="friends-avatar-wrap">
-                {avatarSrc ? (
-                  <img src={avatarSrc} alt={displayName} className="friends-avatar" />
-                ) : (
-                  <div className="friends-avatar friends-avatar-fallback">
-                    {String(displayName || "?").charAt(0).toUpperCase()}
-                  </div>
-                )}
-                {isOnline && <span className="friends-online-dot profile-avatar-card" />}
-              </div>
-              <div className="friends-profile-name-wrap">
-                <div className="friends-profile-name">{displayName}</div>
-                {isPreviewingFriend && (
-                  <button
-                    type="button"
-                    className="friends-back-btn"
-                    onClick={() => {
-                      setSelectedFriendId(null);
-                      setPreviewUserData(null);
-                    }}
-                  >
-                    Back
-                  </button>
-                )}
-              </div>
-              <div className="friends-profile-handle">{handle}</div>
-              <div className="friends-profile-bio">
-                {bioText || "No bio yet."}
-              </div>
-              <div className="friends-profile-meta" />
-              <hr className="friends-divider" />
-              <div className="friends-profile-stats">
-                <div>
-                  <div className="friends-profile-label">Friends</div>
-                  <div className="fw-semibold">{friendsCount}</div>
-                </div>
-                <div>
-                  <div className="friends-profile-label">Joined</div>
-                  <div className="fw-semibold">{joinedLabel || "\u2014"}</div>
-                </div>
-                <div className="text-end">
-                  <div className="friends-profile-label">Status</div>
-                  <div className={`fw-semibold ${isOnline ? "text-success" : "text-muted"}`}>
-                    {isOnline ? "Online" : "Offline"}
-                  </div>
-                </div>
-              </div>
-              <div className="friends-profile-actions">
-                <button
-                  type="button"
-                  className="btn btn-dark w-100"
-                  onClick={() => {
-                    if (!usernameClean) return;
-                    navigate(`/app/profile/${usernameClean}`);
-                  }}
-                >
-                  View Full Profile
-                </button>
-              </div>
-            </div>
-          </div>
+    <div className="container-fluid py-4 px-2 px-sm-3 px-xl-4 text-body">
+      <h1 className="h3 fw-bold mb-3">Friends</h1>
+      {err && (
+        <div
+          role="alert"
+          className="alert alert-secondary d-flex flex-wrap align-items-center gap-2 text-break"
+        >
+          {err}
+          <button
+            type="button"
+            className={secondary + " ms-auto"}
+            onClick={() => {
+              setErr("");
+              refresh();
+            }}
+          >
+            Refresh
+          </button>
         </div>
-
-        <div className="col-12 col-lg-5">
-          <div className="friends-card">
-            <div className="friends-card-header">
-              <h5 className="fw-semibold mb-3">Your Friends</h5>
-              <div className="friends-search-input">
-                <span className="friends-search-icon" aria-hidden="true">
-                  <img src={searchIcon} alt="" />
-                </span>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="Search friends..."
+      )}
+      {!list && !err && <Loading>Loading friends</Loading>}
+      {list && (
+        <div className="row g-3 align-items-start">
+          <div className="col-12 col-xl-3">
+            <ProfilePreview
+              person={selected ? previewUserData || selected : user || {}}
+              previewing={!!selected}
+              count={friends.length}
+              onBack={() => selectFriend(null)}
+              onProfile={showProfile}
+              primary={primary}
+            />
+          </div>
+          <section className="col-12 col-md-6 col-xl-5" aria-labelledby="friend-list">
+            <div className="card bg-body shadow-none rounded-4">
+              <div className="card-body">
+                <h2 className="h5 fw-semibold mb-3" id="friend-list" tabIndex={-1}>
+                  Your Friends
+                </h2>
+                <SearchField
+                  label="Search friends..."
                   value={friendsQuery}
-                  onChange={(e) => setFriendsQuery(e.target.value)}
+                  onChange={setFriendsQuery}
                 />
-              </div>
-            </div>
-              <div className="friends-list">
-              {filteredFriends.length === 0 ? (
-                <div className="friends-empty">
-                  <img src={peopleWavingIcon} alt="" />
-                  <div className="friends-empty-text">
-                    Start connecting by adding people you know.
-                  </div>
-                </div>
-              ) : (
-                filteredFriends.map((x) => {
-                  const friend = x.user || {};
-                  const friendAvatar = resolveAvatarUrl(friend.avatarUrl || "");
-                  return (
-                    <div
-                      key={x.friendshipId}
-                      className={`friends-list-item friends-list-item-clickable ${
-                        String(selectedFriendId) === String(friend.id) ? "is-active" : ""
-                      }`}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() =>
-                        {
-                          setPreviewUserData(null);
-                          setSelectedFriendId((prev) =>
-                            String(prev) === String(friend.id) ? null : friend.id
-                          );
-                        }
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setPreviewUserData(null);
-                          setSelectedFriendId((prev) =>
-                            String(prev) === String(friend.id) ? null : friend.id
-                          );
-                        }
-                      }}
-                    >
-                      <div className="friends-list-left">
-                        <div className="friends-avatar-wrap-sm">
-                          {friendAvatar ? (
-                            <img
-                              src={friendAvatar}
-                              alt={friend.username}
-                              className="friends-list-avatar"
-                            />
-                          ) : (
-                            <div className="friends-list-avatar friends-avatar-fallback">
-                              {String(friend.username || "?").charAt(0).toUpperCase()}
-                            </div>
-                          )}
-                          {friend?.isOnline && (
-                            <span className="friends-online-dot friends-online-dot-sm" />
-                          )}
-                        </div>
-                        <div className="friends-list-name">{friend.username}</div>
-                      </div>
-                      <div
-                        className="friends-list-actions"
-                        onClick={(e) => e.stopPropagation()}
-                        onKeyDown={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          className="friends-list-action"
-                          onClick={() => {
-                            messageFriend(friend.id);
-                          }}
-                          aria-label="Message"
-                        >
-                          <img src={chatBubbleIcon} alt="" />
-                          <span>Message</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="friends-list-action-icon"
-                          aria-label="More options"
-                          onClick={() =>
-                            setMenuOpenFor((prev) =>
-                              String(prev) === String(friend.id) ? null : friend.id
-                            )
-                          }
-                        >
-                          <img src={vertiMoreIcon} alt="" />
-                        </button>
-                        {String(menuOpenFor) === String(friend.id) && (
-                          <div className="friends-list-menu">
-                            <button
-                              type="button"
-                              className="friends-list-menu-item"
-                              onClick={() => {
-                                if (!friend.username) return;
-                                setMenuOpenFor(null);
-                                navigate(`/app/profile/${friend.username}`);
-                              }}
-                            >
-                              View Profile
-                            </button>
-                            <button
-                              type="button"
-                              className="friends-list-menu-item"
-                              onClick={() => {
-                                setMenuOpenFor(null);
-                                setConfirmUnfriend(friend);
-                              }}
-                            >
-                              Unfriend
-                            </button>
-                            <button
-                              type="button"
-                              className="friends-list-menu-item text-danger"
-                              onClick={() => {
-                                setMenuOpenFor(null);
-                                setConfirmBlock(friend);
-                              }}
-                            >
-                              Block
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-      </div>
-
-      {confirmUnfriend && (
-        <div
-          className="friends-modal-overlay"
-          onClick={() => setConfirmUnfriend(null)}
-        >
-          <div
-            className="friends-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Unfriend user"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="friends-modal-header">
-              <div className="fw-semibold">
-                Unfriend {confirmUnfriend.username}?
-              </div>
-              <button
-                type="button"
-                className="friends-modal-close-x"
-                aria-label="Close"
-                onClick={() => setConfirmUnfriend(null)}
-              >
-                x
-              </button>
-            </div>
-            <div className="friends-modal-body">
-              <div className="text-muted">
-                You'll be removed from each other's friends list.
-              </div>
-            </div>
-            <div className="friends-modal-footer">
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={() => setConfirmUnfriend(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={async () => {
-                  const id = confirmUnfriend?.id;
-                  setConfirmUnfriend(null);
-                  if (!id) return;
-                  await removeFriend(id);
-                  if (String(selectedFriendId) === String(id)) {
-                    setSelectedFriendId(null);
-                    setPreviewUserData(null);
-                  }
-                }}
-              >
-                Unfriend
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {confirmBlock && (
-        <div
-          className="friends-modal-overlay"
-          onClick={() => setConfirmBlock(null)}
-        >
-          <div
-            className="friends-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Block user"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="friends-modal-header">
-              <div className="fw-semibold">Block {confirmBlock.username}?</div>
-              <button
-                type="button"
-                className="friends-modal-close-x"
-                aria-label="Close"
-                onClick={() => setConfirmBlock(null)}
-              >
-                x
-              </button>
-            </div>
-            <div className="friends-modal-body">
-              <div className="text-muted">
-                This user will no longer be able to interact with you.
-              </div>
-            </div>
-            <div className="friends-modal-footer">
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={() => setConfirmBlock(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-dark"
-                onClick={async () => {
-                  const id = confirmBlock?.id;
-                  setConfirmBlock(null);
-                  if (!id) return;
-                  await blockFriend(id);
-                  if (String(selectedFriendId) === String(id)) {
-                    setSelectedFriendId(null);
-                    setPreviewUserData(null);
-                  }
-                }}
-              >
-                Block
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-        <div className="col-12 col-lg-4">
-          <div className="friends-card">
-            <div className="friends-tabs">
-              <button
-                type="button"
-                className={`friends-tab ${activeTab === "requests" ? "is-active" : ""}`}
-                onClick={() => setActiveTab("requests")}
-              >
-                Friend Requests
-                <span className="friends-tab-badge">{pendingIncoming.length}</span>
-              </button>
-              <button
-                type="button"
-                className={`friends-tab ${activeTab === "add" ? "is-active" : ""}`}
-                onClick={() => setActiveTab("add")}
-              >
-                Add Friends
-              </button>
-            </div>
-            <div className="friends-tab-content">
-              {activeTab === "requests" ? (
-                pendingIncoming.length === 0 ? (
-                  <div className="friends-empty">
-                    <img src={emptyMailIcon} alt="" />
-                    <div className="friends-empty-text">
-                      When someone sends you a request, itâ€™ll appear here.
-                    </div>
-                  </div>
+                {!filteredFriends.length ? (
+                  <EmptyList icon={peopleWavingIcon}>
+                    {friendsQuery.trim()
+                      ? "No matching friends."
+                      : "Start connecting by adding people you know."}
+                  </EmptyList>
                 ) : (
-                  pendingIncoming.map((x) => {
-                    const requester = x.user || {};
-                    const requesterAvatar = resolveAvatarUrl(requester.avatarUrl || "");
-                    const requesterName =
-                      requester.displayName ||
-                      requester.name ||
-                      requester.username ||
-                      "User";
-                    const requesterUsername = requester.username
-                      ? `@${String(requester.username).replace(/^@+/, "")}`
-                      : "@user";
-                    const mutualCount =
-                      Number.isFinite(requester.mutualFriendsCount)
-                        ? requester.mutualFriendsCount
-                        : 0;
-                    return (
-                      <div
-                        key={x.friendshipId}
-                        className="friends-request-item friends-request-item-clickable"
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => {
-                          const uname = requester.username
-                            ? String(requester.username).replace(/^@+/, "")
-                            : "";
-                          if (!uname) return;
-                          navigate(`/app/profile/${uname}`);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            const uname = requester.username
-                              ? String(requester.username).replace(/^@+/, "")
-                              : "";
-                            if (!uname) return;
-                            navigate(`/app/profile/${uname}`);
-                          }
-                        }}
-                      >
-                        <div className="friends-request-left">
-                          <div className="friends-avatar-wrap-sm">
-                            {requesterAvatar ? (
-                              <img
-                                src={requesterAvatar}
-                                alt={requesterName}
-                                className="friends-list-avatar friends-request-avatar"
-                              />
-                            ) : (
-                              <div className="friends-list-avatar friends-avatar-fallback">
-                                {String(requesterName || "?").charAt(0).toUpperCase()}
-                              </div>
-                            )}
-                          </div>
-                          <div className="friends-request-text">
-                            <div className="friends-request-name">{requesterName}</div>
-                            <div className="friends-request-handle">
-                              {requesterUsername}
-                            </div>
-                            <div className="friends-request-mutual">
-                              <img src={friendsIcon} alt="" />
-                              {mutualCount} mutual friends
-                            </div>
-                          </div>
-                        </div>
-                        <div className="friends-request-actions">
-                          <button
-                            type="button"
-                            className="btn btn-dark btn-sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              accept(requester.id);
-                            }}
-                          >
-                            Accept
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-outline-secondary btn-sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              reject(requester.id);
-                            }}
-                          >
-                            Decline
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-                )
-              ) : (
-                <>
-                  <form className="friends-search-input" onSubmit={(e) => e.preventDefault()}>
-                    <span className="friends-search-icon" aria-hidden="true">
-                      <img src={searchIcon} alt="" />
-                    </span>
-                    <input
-                      className="form-control"
-                      placeholder="Search users by their username"
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                    />
-                  </form>
-                  {searchResults.length === 0 ? (
-                    <div className="text-muted small">No results yet.</div>
+                  <ul className="list-group list-group-flush">
+                    {filteredFriends.map(({ friendshipId, user: friend }) => (
+                      <FriendRow
+                        key={friendshipId}
+                        friend={friend}
+                        selected={selectedFriendId === friend.id}
+                        busy={pending.has(friend.id)}
+                        onSelect={selectFriend}
+                        onProfile={showProfile}
+                        onMessage={(id) => perform("message", id)}
+                        onConfirm={setConfirmation}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </section>
+          <section className="col-12 col-md-6 col-xl-4" aria-label="Friend requests and search">
+            <div className="card bg-body shadow-none rounded-4">
+              <div className="card-body">
+                <div
+                  className="nav nav-underline gap-3 mb-3 border-bottom"
+                  role="group"
+                  aria-label="Friends tabs"
+                >
+                  {[
+                    ["requests", "Friend Requests"],
+                    ["add", "Add Friends"],
+                  ].map(([key, name]) => (
+                    <button
+                      type="button"
+                      className={`nav-link text-body small focus-ring focus-ring-secondary ${key === activeTab ? "active" : ""}`}
+                      key={key}
+                      aria-pressed={key === activeTab}
+                      onClick={() => setActiveTab(key)}
+                    >
+                      {name}
+                      {key === "requests" && (
+                        <span className="badge text-bg-secondary rounded-pill ms-1">
+                          {pendingIncoming.length}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+                {activeTab === "requests" ? (
+                  pendingIncoming.length ? (
+                    <ul className="list-group list-group-flush">
+                      {pendingIncoming.map((x) => renderPerson(x.user, "pending_incoming"))}
+                    </ul>
                   ) : (
-                    <>
-                      <div className="friends-search-results">
-                        {searchResults.map((u) => {
-                          const userAvatar = resolveAvatarUrl(u.avatarUrl || "");
-                          const displayName =
-                            u.displayName || u.name || u.username || "User";
-                          const handle = u.username
-                            ? `@${String(u.username).replace(/^@+/, "")}`
-                            : "@user";
-                          const mutualCount = Number.isFinite(u.mutualFriendsCount)
-                            ? u.mutualFriendsCount
-                            : 0;
-                          return (
-                            <div
-                              key={u.id}
-                              className="friends-request-item friends-request-item-clickable"
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => {
-                                const uname = u.username
-                                  ? String(u.username).replace(/^@+/, "")
-                                  : "";
-                                if (!uname) return;
-                                navigate(`/app/profile/${uname}`);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  const uname = u.username
-                                    ? String(u.username).replace(/^@+/, "")
-                                    : "";
-                                  if (!uname) return;
-                                  navigate(`/app/profile/${uname}`);
-                                }
-                              }}
-                            >
-                              <div className="friends-request-left">
-                                <div className="friends-avatar-wrap-sm">
-                                  {userAvatar ? (
-                                    <img
-                                      src={userAvatar}
-                                      alt={displayName}
-                                      className="friends-list-avatar friends-request-avatar"
-                                    />
-                                  ) : (
-                                    <div className="friends-list-avatar friends-avatar-fallback">
-                                      {String(displayName || "?")
-                                        .charAt(0)
-                                        .toUpperCase()}
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="friends-request-text">
-                                  <div className="friends-request-name">
-                                    {displayName}
-                                  </div>
-                                  <div className="friends-request-handle">{handle}</div>
-                                  <div className="friends-request-mutual">
-                                    <img src={friendsIcon} alt="" />
-                                    {mutualCount} mutual friends
-                                  </div>
-                                </div>
-                              </div>
-                              <div
-                                className="friends-request-actions"
-                                onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => e.stopPropagation()}
-                              >
-                                <SearchAction
-                                  u={u}
-                                  onAdd={sendRequest}
-                                  onAccept={accept}
-                                  onReject={reject}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      {searchTotalPages > 1 && (
-                        <div className="friends-search-pagination">
-                          <button
-                            type="button"
-                            className="btn btn-outline-dark btn-sm"
-                            onClick={() =>
-                              setSearchPage((prev) => Math.max(1, prev - 1))
-                            }
-                            disabled={clampedSearchPage === 1}
+                    <EmptyList icon={emptyMailIcon}>
+                      When someone sends you a request, it will appear here.
+                    </EmptyList>
+                  )
+                ) : (
+                  <>
+                    <SearchField
+                      label="Search users by their username"
+                      value={query}
+                      onChange={changeSearch}
+                    />
+                    {query.trim() && !results && !err ? (
+                      <Loading>Searching users</Loading>
+                    ) : !searchResults.length ? (
+                      <p className="small text-body-secondary">No results yet.</p>
+                    ) : (
+                      <>
+                        <ul className="list-group list-group-flush">
+                          {searchResults.map((person) => renderPerson(person))}
+                        </ul>
+                        {searchTotalPages > 1 && (
+                          <nav
+                            aria-label="Search pages"
+                            className="d-flex flex-wrap justify-content-center align-items-center gap-1 mt-2"
                           >
-                            Prev
-                          </button>
-                          <div className="friends-search-pages">
-                            {searchPageButtons.map((item, idx) => {
-                              if (typeof item !== "number") {
-                                return (
-                                  <span
-                                    key={`search-ellipsis-${idx}`}
-                                    className="friends-search-ellipsis"
-                                  >
-                                    â€¦
-                                  </span>
-                                );
-                              }
-                              const isActive = item === clampedSearchPage;
-                              return (
+                            <button
+                              type="button"
+                              className={secondary + " btn-sm p-2"}
+                              disabled={clampedSearchPage === 1}
+                              onClick={() => changeSearch(query, clampedSearchPage - 1)}
+                            >
+                              Prev
+                            </button>
+                            {searchPageButtons.map((item) =>
+                              typeof item === "number" ? (
                                 <button
-                                  key={`search-page-${item}`}
                                   type="button"
-                                  className={`friends-search-page-btn ${
-                                    isActive ? "is-active" : ""
-                                  }`}
-                                  onClick={() => setSearchPage(item)}
+                                  key={item}
+                                  className={
+                                    (item === clampedSearchPage ? primary : secondary) +
+                                    " btn-sm p-2"
+                                  }
+                                  aria-current={item === clampedSearchPage ? "page" : undefined}
+                                  disabled={item === clampedSearchPage}
+                                  onClick={() => changeSearch(query, item)}
                                 >
                                   {item}
                                 </button>
-                              );
-                            })}
-                          </div>
-                          <button
-                            type="button"
-                            className="btn btn-outline-dark btn-sm"
-                            onClick={() =>
-                              setSearchPage((prev) =>
-                                Math.min(searchTotalPages, prev + 1)
-                              )
-                            }
-                            disabled={clampedSearchPage === searchTotalPages}
-                          >
-                            Next
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  <div className="friends-subtitle">Requests (sent)</div>
-                  {pendingOutgoing.length === 0 ? (
-                    <div className="text-muted small">No outgoing requests.</div>
-                  ) : (
-                    <div className="friends-search-results">
-                      {pendingOutgoing.map((x) => {
-                        const user = x.user || {};
-                        const userAvatar = resolveAvatarUrl(user.avatarUrl || "");
-                        const displayName =
-                          user.displayName || user.name || user.username || "User";
-                        const handle = user.username
-                          ? `@${String(user.username).replace(/^@+/, "")}`
-                          : "@user";
-                        const mutualCount = Number.isFinite(user.mutualFriendsCount)
-                          ? user.mutualFriendsCount
-                          : 0;
-                        return (
-                          <div
-                            key={x.friendshipId}
-                            className="friends-request-item friends-request-item-clickable"
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => {
-                              const uname = user.username
-                                ? String(user.username).replace(/^@+/, "")
-                                : "";
-                              if (!uname) return;
-                              navigate(`/app/profile/${uname}`);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                const uname = user.username
-                                  ? String(user.username).replace(/^@+/, "")
-                                  : "";
-                                if (!uname) return;
-                                navigate(`/app/profile/${uname}`);
-                              }
-                            }}
-                          >
-                            <div className="friends-request-left">
-                              <div className="friends-avatar-wrap-sm">
-                                {userAvatar ? (
-                                  <img
-                                    src={userAvatar}
-                                    alt={displayName}
-                                    className="friends-list-avatar friends-request-avatar"
-                                  />
-                                ) : (
-                                  <div className="friends-list-avatar friends-avatar-fallback">
-                                    {String(displayName || "?")
-                                      .charAt(0)
-                                      .toUpperCase()}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="friends-request-text">
-                                <div className="friends-request-name">{displayName}</div>
-                                <div className="friends-request-handle">{handle}</div>
-                                <div className="friends-request-mutual">
-                                  <img src={friendsIcon} alt="" />
-                                  {mutualCount} mutual friends
-                                </div>
-                              </div>
-                            </div>
-                            <div
-                              className="friends-request-actions"
-                              onClick={(e) => e.stopPropagation()}
-                              onKeyDown={(e) => e.stopPropagation()}
+                              ) : (
+                                <span key={item}>&hellip;</span>
+                              ),
+                            )}
+                            <button
+                              type="button"
+                              className={secondary + " btn-sm p-2"}
+                              disabled={clampedSearchPage === searchTotalPages}
+                              onClick={() => changeSearch(query, clampedSearchPage + 1)}
                             >
-                              <SearchAction u={{ ...user, relationship: "pending_outgoing" }} onAdd={sendRequest} />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </>
-              )}
+                              Next
+                            </button>
+                          </nav>
+                        )}
+                      </>
+                    )}
+                    <h2 className="h6 fw-semibold mt-4">Requests (sent)</h2>
+                    {pendingOutgoing.length ? (
+                      <ul className="list-group list-group-flush">
+                        {pendingOutgoing.map((x) => renderPerson(x.user, "pending_outgoing", true))}
+                      </ul>
+                    ) : (
+                      <p className="small text-body-secondary">No outgoing requests.</p>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
-          </div>
+          </section>
         </div>
-      </div>
+      )}
+      {confirmation && (
+        <ConfirmAction
+          confirmation={confirmation}
+          onCancel={() => setConfirmation(null)}
+          onConfirm={perform}
+        />
+      )}
     </div>
   );
 }
-

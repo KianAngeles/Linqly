@@ -23,4 +23,3 @@ export const notificationsApi = {
       body: JSON.stringify({ notificationIds }),
     }),
 };
-

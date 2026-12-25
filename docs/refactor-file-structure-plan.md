@@ -1,3 +1,7 @@
+Status: Completed
+Last Completed Phase: Phase 18
+Notes: Migration finished, final regression passed
+
 # Linqly Refactor File Structure Plan
 
 **Purpose:** Maintain a single source-of-truth migration roadmap so future sessions can execute a move-first, refactor-later file-structure migration without changing runtime behavior or contracts.

@@ -1,5 +1,4 @@
 ﻿import callEndedIcon from "../../../assets/icons/chat-panel-icons/accept-call.png";
-import "./groupCallMessages.css";
 
 function formatDuration(durationSec) {
   const total = Math.max(0, Number(durationSec) || 0);
@@ -21,21 +20,16 @@ export default function GroupCallEndedMessage({
   durationSec = 0,
 }) {
   return (
-    <div className="group-call-log-bubble">
-      <div className="group-call-log-head">
-        <div className="group-call-log-icon">
-          <img src={callEndedIcon} alt="Call ended" />
-        </div>
-        <div>
-          <div className="group-call-log-title">Call ended</div>
-          <div className="group-call-log-subline">Ended by {endedByName || "Unknown"}</div>
-          <div className="group-call-log-subline">{formatTime(endedAt)}</div>
-          {durationSec > 0 && (
-            <div className="group-call-log-subline">{formatDuration(durationSec)}</div>
-          )}
+    <div className="card mw-100 p-2 text-break">
+      <div className="d-flex align-items-start gap-2">
+        <img src={callEndedIcon} alt="" width="32" height="32" className="bg-white rounded-circle p-1 flex-shrink-0" />
+        <div className="overflow-hidden small text-body-secondary">
+          <div className="fw-semibold text-body">Call ended</div>
+          <div>Ended by {endedByName || "Unknown"}</div>
+          <div>{formatTime(endedAt)}</div>
+          {durationSec > 0 && <div>{formatDuration(durationSec)}</div>}
         </div>
       </div>
     </div>
   );
 }
-

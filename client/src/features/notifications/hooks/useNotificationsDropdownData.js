@@ -192,6 +192,7 @@ export function useNotificationsDropdownData({
   enableBanner = false,
   onInteraction = null,
 }) {
+  const [loadStatus, setLoadStatus] = useState("loading");
   const [notifications, setNotifications] = useState([]);
   const [bannerNotification, setBannerNotification] = useState(null);
   const [isBannerVisible, setIsBannerVisible] = useState(false);
@@ -291,6 +292,7 @@ export function useNotificationsDropdownData({
           .filter((item) => !localHiddenNotificationIds.has(String(item._id)))
           .sort(byCreatedDesc);
 
+        setLoadStatus("ready");
         const seenIds = seenNotificationIdsRef.current;
         if (!hasBootstrappedNotificationsRef.current) {
           normalized.forEach((item) => seenIds.add(String(item._id)));
@@ -308,6 +310,7 @@ export function useNotificationsDropdownData({
           showBanner(unseen[0]);
         }
       } catch {
+        setLoadStatus("error");
         setNotifications([]);
       }
     },
@@ -316,6 +319,7 @@ export function useNotificationsDropdownData({
 
   useEffect(() => {
     if (!accessToken) {
+      setLoadStatus("loading");
       resetLocalNotificationState();
       clearBannerTimers();
       setNotifications([]);
@@ -677,6 +681,7 @@ export function useNotificationsDropdownData({
   );
 
   return {
+    loadStatus,
     notifications,
     sortedNotifications,
     visibleNotifications,
@@ -697,4 +702,3 @@ export function useNotificationsDropdownData({
     reloadNotifications: loadNotifications,
   };
 }
-

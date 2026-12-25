@@ -1,37 +1,33 @@
-import "./AuthSplitLayout.css";
+import { AuthPanel } from "./AuthCardLayout";
 
-export default function AuthSplitLayout({
-  side = "left",
-  title,
-  subtitle = "",
-  children,
-  panelHeading,
-  panelText,
-  transition = "",
-}) {
-  const sideClass = side === "right" ? "auth-form-right" : "auth-form-left";
-  const transitionClass = transition ? `auth-transition-${transition}` : "";
-
+export default function AuthSplitLayout({ side = "left", panelHeading, panelText, ...panel }) {
   return (
-    <div className={`auth-split-shell ${sideClass} ${transitionClass}`.trim()}>
-      <section className="auth-split-form-col" aria-label="Authentication form">
-        <div className="auth-split-form-inner">
-          <h1 className="auth-split-title">{title}</h1>
-          {subtitle ? <p className="auth-split-subtitle">{subtitle}</p> : null}
-          {children}
+    <main className="container-fluid bg-body-tertiary px-0">
+      <div className="row g-0 min-vh-100">
+        <div className="col-12 col-lg-6 d-flex align-items-center justify-content-center px-3 py-4">
+          <div className="col-12 col-sm-10 col-md-8 col-lg-12 col-xl-10 col-xxl-9">
+            <AuthPanel {...panel} showBack />
+          </div>
         </div>
-      </section>
-
-      <aside className="auth-split-visual-col" aria-hidden="true">
-        <div className="auth-visual-content">
-          <div className="auth-visual-heading">{panelHeading}</div>
-          <div className="auth-visual-text">{panelText}</div>
-        </div>
-        <span className="auth-visual-circle auth-visual-circle-lg" />
-        <span className="auth-visual-circle auth-visual-circle-md" />
-        <span className="auth-visual-circle auth-visual-circle-sm" />
-      </aside>
-    </div>
+        <aside
+          className={`col-lg-6 d-none d-lg-flex align-items-center justify-content-center bg-black bg-gradient text-white position-relative overflow-hidden ${side === "right" ? "order-first" : ""}`}
+          aria-hidden="true"
+        >
+          <div className="col-8 col-xl-7 position-relative z-1">
+            <div className="fs-2 fw-bold lh-sm mb-3">{panelHeading}</div>
+            <p className="text-white text-opacity-75 fs-5 mb-0">{panelText}</p>
+          </div>
+          <div className="position-absolute top-0 start-100 translate-middle col-8">
+            <div className="ratio ratio-1x1 border border-white border-opacity-25 rounded-circle" />
+          </div>
+          <div className="position-absolute top-100 start-0 translate-middle col-5">
+            <div className="ratio ratio-1x1 border border-white border-opacity-25 rounded-circle" />
+          </div>
+          <div className="position-absolute bottom-0 end-0 m-5 col-2">
+            <div className="ratio ratio-1x1 border border-white border-opacity-25 rounded-circle" />
+          </div>
+        </aside>
+      </div>
+    </main>
   );
 }
-

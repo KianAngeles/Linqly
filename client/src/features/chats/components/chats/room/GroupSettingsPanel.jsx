@@ -1,90 +1,28 @@
+import { MessageAvatar } from "./MessageList";
+
 export default function GroupSettingsPanel({
-  groupSettings,
-  isGroupAdmin,
-  groupAvatarUploading,
-  onUploadAvatar,
-  groupNameDraft,
-  onGroupNameDraftChange,
-  onSaveGroupName,
-  onRemoveMember,
-  onApproveJoin,
-  onRejectJoin,
-  API_BASE,
-  currentUserId,
-  allowAddMembers,
-  showAddMembers,
-  onToggleAddMembers,
-  onLeaveGroup,
-  leaveLabel,
-  editIcon,
-  headerActions,
-  showMembersSection = true,
-  renderMembers,
-  accordionSections,
+  groupSettings, isGroupAdmin, groupAvatarUploading, onUploadAvatar,
+  onLeaveGroup, leaveLabel, headerActions, accordionSections, canLeave, resolveAvatarUrl,
 }) {
-  const groupName = groupSettings.name || "Group chat";
-  const avatarSrc = groupSettings.avatarUrl
-    ? groupSettings.avatarUrl.startsWith("http://") ||
-      groupSettings.avatarUrl.startsWith("https://")
-      ? groupSettings.avatarUrl
-      : `${API_BASE}${groupSettings.avatarUrl}`
-    : "";
+  const name = groupSettings.name || "Group chat";
   return (
-    <div className="chat-settings-group-panel">
-      <div className="chat-settings-header">
-        <div className="chat-settings-avatar-wrap">
-          {avatarSrc ? (
-            <img
-              src={avatarSrc}
-              alt="Group avatar"
-              className="chat-settings-avatar"
-            />
-          ) : (
-            <div className="chat-settings-avatar chat-settings-avatar-fallback">
-              {groupName.trim().charAt(0).toUpperCase()}
-            </div>
-          )}
-          {isGroupAdmin && (
-            <>
-              <label
-                htmlFor="group-avatar-upload"
-                className="chat-settings-avatar-edit"
-                aria-label="Update group avatar"
-              >
-                <img src={editIcon} alt="Edit" />
-              </label>
-              <input
-                id="group-avatar-upload"
-                type="file"
-                accept="image/*"
-                className="chat-settings-avatar-input"
-                disabled={groupAvatarUploading}
-                onChange={(e) => {
-                  onUploadAvatar(e.target.files?.[0]);
-                  e.target.value = "";
-                }}
-              />
-            </>
-          )}
-        </div>
-        <div className="chat-settings-name">{groupName}</div>
+    <div className="d-flex flex-column gap-2">
+      <div className="d-flex flex-column align-items-center gap-2 text-center">
+        <MessageAvatar src={resolveAvatarUrl(groupSettings.avatarUrl)} name={name} size={64} />
+        <h2 className="h5 text-break mb-0">{name}</h2>
+        {isGroupAdmin && (
+          <button className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary" type="button" onClick={onUploadAvatar} disabled={groupAvatarUploading}>
+            Update group avatar
+          </button>
+        )}
         {headerActions}
       </div>
-
       {accordionSections}
-
-      {showMembersSection && renderMembers}
-
-      <div className="chat-settings-footer">
-        <button
-          type="button"
-          className="btn btn-outline-danger btn-sm w-100 mb-3"
-          onClick={onLeaveGroup}
-        >
+      {canLeave && (
+        <button type="button" className="btn btn-outline-danger btn-sm w-100" onClick={onLeaveGroup} disabled={groupAvatarUploading}>
           {leaveLabel}
         </button>
-      </div>
-
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
-import { NavLink, useNavigate } from "react-router-dom";
-import { useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { NavLink, useLocation } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useCall } from "../../features/calls/store/CallContext.jsx";
 import { useAuth } from "../../store/AuthContext";
 import { useChatsStore } from "../../features/chats/store/chatsStore.js";
 import homeIcon from "../../assets/icons/sidebar-icons/home.png";
@@ -16,43 +16,15 @@ import linqlyLogo from "../../assets/icons/linqly-logo.png";
 
 const SIDEBAR_COLLAPSE_STORAGE_KEY = "linqly.sidebarCollapsed";
 
-function Badge({ count }) {
-  if (count > 0) {
-    return <span className="app-sidebar-badge">{count}</span>;
-  }
-  return null;
-}
-
-function AppNavItem({ item, collapsed }) {
-  return (
-    <NavLink
-      to={item.to}
-      end={item.to === "/app"}
-      className={({ isActive }) =>
-        `app-nav-link app-sidebar-nav-item ${isActive ? "active" : ""}`
-      }
-      title={collapsed ? item.label : undefined}
-      aria-label={item.label}
-    >
-      <span className="app-sidebar-item-left">
-        <img src={item.icon} alt="" aria-hidden="true" className="app-sidebar-item-icon" />
-        <span className="app-sidebar-item-label">{item.label}</span>
-      </span>
-      <Badge count={item.badgeCount || 0} />
-      {collapsed ? <span className="app-sidebar-tooltip">{item.label}</span> : null}
-    </NavLink>
-  );
-}
-
-export default function Sidebar() {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
+export default function Sidebar({ onLogout }) {
+  const { user } = useAuth();
   const { unreadChatsCount } = useChatsStore(user?.id);
-  const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
-  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
-    if (typeof window === "undefined") return false;
-    return window.localStorage.getItem(SIDEBAR_COLLAPSE_STORAGE_KEY) === "1";
+    try {
+      return window.localStorage.getItem(SIDEBAR_COLLAPSE_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
   });
   const { mainItems, accountItems } = useMemo(() => {
     const usernameRaw = user?.username ? String(user.username) : "";
@@ -82,149 +54,141 @@ export default function Sidebar() {
     };
   }, [unreadChatsCount, user?.username]);
 
-  async function confirmLogout() {
-    if (isLoggingOut) return;
-    setIsLoggingOut(true);
-    try {
-      await logout();
-      navigate("/", { replace: true });
-    } finally {
-      setIsLoggingOut(false);
-      setIsLogoutConfirmOpen(false);
-    }
-  }
-
   function toggleSidebar() {
     setCollapsed((prev) => {
       const next = !prev;
-      if (typeof window !== "undefined") {
+      try {
         window.localStorage.setItem(SIDEBAR_COLLAPSE_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // Keep the current session usable when storage is blocked.
       }
       return next;
     });
   }
 
-  const logoutConfirmModal =
-    isLogoutConfirmOpen && typeof document !== "undefined"
-      ? createPortal(
-          <div
-            className="app-logout-confirm-overlay"
-            role="presentation"
-            onClick={() => {
-              if (!isLoggingOut) setIsLogoutConfirmOpen(false);
-            }}
-          >
-            <div
-              className="app-logout-confirm-modal"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="sidebar-logout-confirm-title"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                className="app-logout-confirm-close"
-                aria-label="Close logout confirmation"
-                onClick={() => setIsLogoutConfirmOpen(false)}
-                disabled={isLoggingOut}
-              >
-                x
-              </button>
-              <div className="app-logout-confirm-title" id="sidebar-logout-confirm-title">
-                Log out?
-              </div>
-              <div className="app-logout-confirm-body">
-                You will need to sign in again to access your account.
-              </div>
-              <div className="app-logout-confirm-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline-secondary"
-                  onClick={() => setIsLogoutConfirmOpen(false)}
-                  disabled={isLoggingOut}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-dark"
-                  onClick={confirmLogout}
-                  disabled={isLoggingOut}
-                >
-                  {isLoggingOut ? "Logging out..." : "Logout"}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
-      : null;
+  const location = useLocation();
+  const { incomingCall } = useCall();
+  const drawer = useRef(null);
+  const closeButton = useRef(null);
 
+  useEffect(() => {
+    if (drawer.current.matches(".show, .showing")) closeButton.current.click();
+  }, [location, incomingCall]);
+
+  // Mapbox listens for viewport resizes but collapsing the sidebar changes only its container.
+  useEffect(() => {
+    if (location.pathname === "/app/map") window.dispatchEvent(new Event("resize"));
+  }, [collapsed, location.pathname]);
+
+  function requestLogout() {
+    if (drawer.current.matches(".show, .showing")) {
+      drawer.current.addEventListener("hidden.bs.offcanvas", onLogout, { once: true });
+      closeButton.current.click();
+    } else {
+      onLogout();
+    }
+  }
+
+  const labelClass = collapsed ? "d-lg-none" : "";
+  const itemClass =
+    "list-group-item list-group-item-action d-flex align-items-center gap-3 rounded-3 py-2 px-3";
   return (
-    <aside className={`app-sidebar ${collapsed ? "is-collapsed" : ""}`}>
-      <div className="app-sidebar-header">
-        <span className="app-sidebar-header-title">Linqly</span>
-        <button
-          type="button"
-          className="app-sidebar-minimize"
-          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          onClick={toggleSidebar}
-        >
-          <img
-            src={collapsed ? closeIcon : minimizeIcon}
-            alt=""
-            aria-hidden="true"
-            className="app-sidebar-minimize-icon"
+    <aside
+      id="navigation"
+      ref={drawer}
+      tabIndex={-1}
+      aria-label="Workspace navigation"
+      className="offcanvas-lg offcanvas-start sticky-lg-top align-self-start flex-shrink-0"
+    >
+      <div className="vh-100 overflow-y-auto bg-body-tertiary border-end p-2 d-flex flex-column gap-4">
+        <div className="d-flex align-items-center justify-content-between gap-2 px-2 pt-2">
+          <NavLink
+            to="/app"
+            end
+            aria-label="Go to home"
+            className={`d-flex align-items-center gap-2 text-body text-decoration-none fw-bold fs-5 ${labelClass}`}
+          >
+            <img
+              src={linqlyLogo}
+              alt=""
+              width="40"
+              height="40"
+              className="bg-white rounded-3 object-fit-contain"
+            />
+            Linqly
+          </NavLink>
+          <button
+            ref={closeButton}
+            type="button"
+            className="btn-close d-lg-none me-2"
+            aria-label="Close navigation"
+            data-bs-dismiss="offcanvas"
+            data-bs-target="#navigation"
           />
-        </button>
-      </div>
-
-      <div className="app-sidebar-brand">
-        <NavLink
-          to="/app"
-          end
-          className="app-sidebar-brand-link"
-          aria-label="Go to home"
-          title="Home"
-        >
-          <img
-            src={linqlyLogo}
-            alt="Linqly logo"
-            className="app-sidebar-brand-logo"
-          />
-        </NavLink>
-      </div>
-
-      <nav className="app-sidebar-nav">
-        <div className="app-sidebar-section app-sidebar-section-main">
-          <div className="app-sidebar-section-title">MAIN</div>
-          {mainItems.map((item) => (
-            <AppNavItem key={item.key} item={item} collapsed={collapsed} />
-          ))}
+          <button
+            type="button"
+            className="btn btn-light d-none d-lg-block mx-auto p-2 rounded-circle"
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={toggleSidebar}
+          >
+            <img src={collapsed ? closeIcon : minimizeIcon} alt="" width="20" height="20" />
+          </button>
         </div>
-
-        <div className="app-sidebar-section app-sidebar-section-account">
-          <div className="app-sidebar-section-title">ACCOUNT</div>
-          {accountItems.map((item) => (
-            <AppNavItem key={item.key} item={item} collapsed={collapsed} />
+        <nav aria-label="Workspace" className="d-flex flex-column flex-grow-1 gap-4">
+          {Object.entries({ Main: mainItems, Account: accountItems }).map(([name, items]) => (
+            <div key={name} className="list-group list-group-flush gap-1">
+              <div
+                className={`small text-uppercase fw-semibold text-body-secondary px-3 mb-1 ${labelClass}`}
+              >
+                {name}
+              </div>
+              {items.map((item) => (
+                <NavLink
+                  key={item.key}
+                  to={item.to}
+                  end={item.to === "/app"}
+                  className={({ isActive }) =>
+                    `${itemClass} ${isActive ? "bg-body-secondary fw-bold border-start border-4 border-secondary" : "border-0"}`
+                  }
+                  title={collapsed ? item.label : undefined}
+                  aria-label={item.label}
+                >
+                  <img
+                    src={item.icon}
+                    alt=""
+                    width="28"
+                    height="28"
+                    className="bg-white rounded-circle p-1"
+                  />
+                  <span className={labelClass}>{item.label}</span>
+                  {item.badgeCount > 0 && (
+                    <span className="badge rounded-pill text-bg-secondary ms-auto">
+                      {item.badgeCount}
+                    </span>
+                  )}
+                </NavLink>
+              ))}
+            </div>
           ))}
           <button
             type="button"
-            className="app-nav-link app-sidebar-nav-item app-sidebar-logout"
-            onClick={() => setIsLogoutConfirmOpen(true)}
-            title={collapsed ? "Logout" : undefined}
+            className={`${itemClass} mt-auto border-0`}
+            onClick={requestLogout}
+            title="Logout"
             aria-label="Logout"
           >
-            <span className="app-sidebar-item-left">
-              <img src={logoutIcon} alt="" aria-hidden="true" className="app-sidebar-item-icon" />
-              <span className="app-sidebar-item-label">Logout</span>
-            </span>
-            {collapsed ? <span className="app-sidebar-tooltip">Logout</span> : null}
+            <img
+              src={logoutIcon}
+              alt=""
+              width="28"
+              height="28"
+              className="bg-white rounded-circle p-1"
+            />
+            <span className={labelClass}>Logout</span>
           </button>
-        </div>
-      </nav>
-      {logoutConfirmModal}
+        </nav>
+      </div>
     </aside>
   );
 }

@@ -1,5 +1,3 @@
-﻿import "./groupCallMessages.css";
-
 export default function GroupCallHeaderBanner({
   startedByName,
   participantCount = 0,
@@ -7,14 +5,16 @@ export default function GroupCallHeaderBanner({
   canJoin = true,
 }) {
   return (
-    <div className="group-call-header-banner">
-      <div className="group-call-header-banner-text">
-        Ongoing call - started by {startedByName || "Unknown"} - {participantCount || 0} in
-        call
+    <div className="d-flex align-items-center gap-2 bg-body-tertiary border rounded-3 p-2 mb-2">
+      <div className="flex-grow-1 overflow-hidden small" role="status">
+        <div className="fw-semibold">Ongoing call ? {participantCount || 0} in call</div>
+        <div className="text-truncate text-body-secondary" title={startedByName}>
+          Started by {startedByName || "Unknown"}
+        </div>
       </div>
       <button
         type="button"
-        className="group-call-header-banner-btn"
+        className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary rounded-pill flex-shrink-0"
         onClick={onJoin}
         disabled={!canJoin || !onJoin}
       >
@@ -23,4 +23,3 @@ export default function GroupCallHeaderBanner({
     </div>
   );
 }
-

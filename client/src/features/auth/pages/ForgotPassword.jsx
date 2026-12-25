@@ -1,6 +1,6 @@
 ﻿import { useState } from "react";
 import { authApi } from "../api/auth.api";
-import { Link } from "react-router-dom";
+import AuthForm, { AuthField, AuthNotice } from "../components/AuthForm";
 import AuthCardLayout from "../components/AuthCardLayout";
 
 export default function ForgotPassword() {
@@ -23,27 +23,22 @@ export default function ForgotPassword() {
     <AuthCardLayout
       title="Forgot password"
       subtitle="Enter your email and we'll send you a reset link."
-      footer={
-        <Link className="auth-card-link" to="/login">
-          Back to login
-        </Link>
-      }
     >
-      {err && <div className="auth-card-notice is-error">{err}</div>}
+      {err && <AuthNotice error>{err}</AuthNotice>}
       {done ? (
-        <div className="auth-card-notice">
-          If that email exists, a reset link was sent.
-        </div>
+        <AuthNotice>If that email exists, a reset link was sent.</AuthNotice>
       ) : (
-        <form onSubmit={onSubmit}>
-          <div className="mb-3">
-            <label className="form-label">Email</label>
-            <input className="form-control" value={email} onChange={(e) => setEmail(e.target.value)} />
-          </div>
-          <button className="btn auth-card-btn">Send reset link</button>
-        </form>
+        <AuthForm onSubmit={onSubmit} submitLabel="Send reset link">
+          <AuthField
+            id="email"
+            label="Email"
+            inputMode="email"
+            autoComplete="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </AuthForm>
       )}
     </AuthCardLayout>
   );
 }
-

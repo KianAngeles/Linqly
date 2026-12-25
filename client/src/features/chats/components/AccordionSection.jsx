@@ -1,32 +1,22 @@
-﻿import downIcon from "../../../assets/icons/chat-settings-icons/dropdown.png";
+import { useId } from "react";
 
-export default function AccordionSection({
-  title,
-  icon,
-  isOpen,
-  onToggle,
-  children,
-}) {
+export default function AccordionSection({ title, isOpen, onToggle, children }) {
+  const id = useId();
   return (
-    <div className={`chat-accordion-section ${isOpen ? "is-open" : ""}`}>
+    <section className="border-top py-1">
       <button
         type="button"
-        className="chat-accordion-header"
+        className="focus-ring focus-ring-secondary btn btn-sm text-body w-100 d-flex justify-content-between align-items-center gap-2 text-start text-wrap px-1"
         onClick={onToggle}
         aria-expanded={isOpen}
+        aria-controls={id}
       >
-        <span className="chat-accordion-title">
-          {icon && <img src={icon} alt="" className="chat-accordion-icon" />}
-          {title}
-        </span>
-        <img
-          src={downIcon}
-          alt=""
-          className={`chat-accordion-chevron ${isOpen ? "is-open" : ""}`}
-        />
+        <span className="fw-semibold">{title}</span>
+        <span aria-hidden="true">{isOpen ? "−" : "+"}</span>
       </button>
-      {isOpen && <div className="chat-accordion-body">{children}</div>}
-    </div>
+      <div id={id} hidden={!isOpen} className="py-2">
+        {isOpen && children}
+      </div>
+    </section>
   );
 }
-

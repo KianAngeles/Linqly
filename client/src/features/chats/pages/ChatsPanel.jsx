@@ -1,5 +1,5 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+﻿import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../../../store/AuthContext";
 import { useCall } from "../../calls/store/CallContext.jsx";
 import { socket } from "../../../shared/realtime/socket.js";
@@ -16,6 +16,7 @@ import useGroupManagement from "../hooks/chats/useGroupManagement";
 import useChatSettingsPanel from "../hooks/chats/useChatSettingsPanel";
 import useSharedAttachments from "../hooks/chats/useSharedAttachments";
 import useMentionsAndEmoji from "../hooks/chats/useMentionsAndEmoji";
+import useMessageTimeline from "../hooks/chats/useMessageTimeline";
 import useFindInChat from "../hooks/chats/useFindInChat";
 import { formatFileSize, formatTimeLabel, formatRelativeTime } from "../utils/chats/formatting";
 import { REACTION_EMOJIS, getMessageTimestamp, renderMessageText } from "../utils/chats/messages";
@@ -24,7 +25,7 @@ import { resolveAttachmentUrl } from "../utils/chats/urls";
 import useReadReceipts, { resolveSeenByMessage } from "../hooks/chats/useReadReceipts";
 import { GROUP_CALLS_ENABLED } from "../../../shared/constants/featureFlags.js";
 
-import ChatsSidebar from "../components/chats/ChatsSidebar";
+import ChatsSidebar, { DeleteChatDialog } from "../components/chats/ChatsSidebar";
 import ChatRoom from "../components/chats/ChatRoom";
 import MessageComposer from "../components/chats/MessageComposer";
 import ChatNotice from "../components/chats/ChatNotice";
@@ -32,40 +33,22 @@ import ReplyPreviewBar from "../components/chats/ReplyPreviewBar";
 import ChatHeader from "../components/chats/room/ChatHeader";
 import GroupAddMembersPanel from "../components/chats/room/GroupAddMembersPanel";
 import GroupSettingsPanel from "../components/chats/room/GroupSettingsPanel";
+import TimelineDialog from "../components/chats/room/TimelineDialog";
 import MessageItem from "../components/chats/room/MessageItem";
-import MessageList from "../components/chats/room/MessageList";
-import MessageReactions from "../components/chats/room/MessageReactions";
+import MessageList, { EmptyTimeline, MessageAvatar, MessageEntry } from "../components/chats/room/MessageList";
+import MessageReactions, { ReactionDetails } from "../components/chats/room/MessageReactions";
 import AccordionSection from "../components/AccordionSection";
 import FindMessageOverlay from "../components/chats/room/FindMessageOverlay";
-import SharedOverlay from "../components/chats/room/SharedOverlay";
+import SharedOverlay, { SharedTabs } from "../components/chats/room/SharedOverlay";
 import GroupNameModal from "../components/chats/room/GroupNameModal";
 import NicknamesModal from "../components/chats/room/NicknamesModal";
 import GroupCallHeaderBanner from "../../calls/components/GroupCallHeaderBanner.jsx";
-import EmojiPicker from "emoji-picker-react";
+import EmojiPicker, { Theme } from "emoji-picker-react";
+import { SettingsDialog, SettingsMenu } from "../components/chats/room/SettingsControls";
+import { useDarkMode } from "../../../shared/ui/theme.js";
 
-import "./ChatsPanel.css";
-import reactIcon from "../../../assets/icons/react.png";
-import replyIcon from "../../../assets/icons/reply.png";
-import muteIcon from "../../../assets/icons/mute.png";
-import moreIcon from "../../../assets/icons/more.png";
-import editIcon from "../../../assets/icons/edit.png";
-import darkSearchIcon from "../../../assets/icons/chat-settings-icons/dark-search.png";
-import darkNotificationIcon from "../../../assets/icons/chat-settings-icons/dark-notificaiton.png";
-import settingsEditIcon from "../../../assets/icons/chat-settings-icons/edit.png";
-import settingsNicknameIcon from "../../../assets/icons/chat-settings-icons/nickname.png";
-import darkMakeAdminIcon from "../../../assets/icons/chat-settings-icons/dark-make-admin.png";
-import darkRemoveIcon from "../../../assets/icons/chat-settings-icons/dark-remove.png";
-import darkAddMemberIcon from "../../../assets/icons/chat-settings-icons/dark-add-member.png";
-import settingsImageIcon from "../../../assets/icons/chat-settings-icons/image.png";
-import profileIcon from "../../../assets/icons/chat-settings-icons/profile.png";
-import imageIcon from "../../../assets/icons/image.png";
-import micIcon from "../../../assets/icons/mic.png";
-import sendIcon from "../../../assets/icons/send.png";
-import notificationIcon from "../../../assets/icons/notification.png";
-import pinnedIcon from "../../../assets/icons/pinned.png";
-import searchIcon from "../../../assets/icons/search.png";
 
-const CHAT_TWO_COLUMN_BREAKPOINT = 990;
+const CHAT_TWO_COLUMN_BREAKPOINT = 992;
 const CHAT_SINGLE_COLUMN_BREAKPOINT = 810;
 const CHAT_NOTICE_AUTO_HIDE_MS = 5000;
 const INDEFINITE_MUTE_MS = 1000 * 60 * 60 * 24 * 365 * 10;
@@ -82,12 +65,24 @@ export default function ChatsPanel() {
   const { accessToken, user, refreshChatSettings } = useAuth();
   const { startCall, startGroupCall, joinGroupCall, isInCall } = useCall();
   const navigate = useNavigate();
+  const location = useLocation();
   const { chatId: routeChatId } = useParams();
 
   // State
-  const [selectedChatId, setSelectedChatId] = useState("");
+  const [selection, setSelectedChatId] = useState("");
   const [replyingTo, setReplyingTo] = useState(null);
 
+  const [routeLoad, setRouteLoad] = useState(null);
+  const [messageLoad, setMessageLoad] = useState(null);
+  const [historyError, setHistoryError] = useState(null);
+  const routeReady = routeLoad?.key === location.key;
+  const loadingChats = !routeReady;
+  const sidebarColumn = useRef(null);
+  const roomHeading = useRef(null);
+  const focusChatList = useRef(false);
+  const focusRoom = useRef(false);
+  const pendingFindJump = useRef(null);
+  const messageLoadQueue = useRef(Promise.resolve());
   const [query, setQuery] = useState("");
   const [results, setResults] = useState([]);
   const [err, setErr] = useState("");
@@ -101,7 +96,7 @@ export default function ChatsPanel() {
     if (typeof window === "undefined") return false;
     return window.innerWidth < CHAT_SINGLE_COLUMN_BREAKPOINT;
   });
-  const [mobileColumnView, setMobileColumnView] = useState("sidebar");
+  const [mobileSettingsKey, setMobileSettingsKey] = useState(null);
   const [requestActionBusy, setRequestActionBusy] = useState(false);
   const [friends, setFriends] = useState([]);
   const [showGroupForm, setShowGroupForm] = useState(false);
@@ -110,20 +105,17 @@ export default function ChatsPanel() {
   const [showAddMembers, setShowAddMembers] = useState(false);
   const [showGroupNameModal, setShowGroupNameModal] = useState(false);
   const [showNicknamesModal, setShowNicknamesModal] = useState(false);
-  const [editingUserId, setEditingUserId] = useState(null);
   const [removeMemberTarget, setRemoveMemberTarget] = useState(null);
-  const [memberMenuOpenFor, setMemberMenuOpenFor] = useState(null);
-  const memberMenuRef = useRef(null);
   const [reactionModal, setReactionModal] = useState(null);
   const [unsendModal, setUnsendModal] = useState(null);
   const [leaveGroupModalOpen, setLeaveGroupModalOpen] = useState(false);
   const [blockModalOpen, setBlockModalOpen] = useState(false);
-  const [blockBusy, setBlockBusy] = useState(false);
   const [deleteChatTarget, setDeleteChatTarget] = useState(null);
   const [deleteChatBusy, setDeleteChatBusy] = useState(false);
   const [mediaViewer, setMediaViewer] = useState(null);
-  const [nicknameDraft, setNicknameDraft] = useState("");
   const [showFindMessage, setShowFindMessage] = useState(false);
+  const overlayTrigger = useRef(null);
+  const dark = useDarkMode();
   const [callDebug, setCallDebug] = useState("");
   const [ongoingGroupCallState, setOngoingGroupCallState] = useState(null);
   const [emptyDirectPeerProfile, setEmptyDirectPeerProfile] = useState(null);
@@ -133,7 +125,6 @@ export default function ChatsPanel() {
   const [cropPhoto, setCropPhoto] = useState(null);
   const [cropZoom, setCropZoom] = useState(1);
   const [cropOffset, setCropOffset] = useState({ x: 0, y: 0 });
-  const [cropUploading, setCropUploading] = useState(false);
   const cropCanvasRef = useRef(null);
   const cropImageRef = useRef(null);
   const cropDragRef = useRef({ x: 0, y: 0, dragging: false });
@@ -179,30 +170,7 @@ export default function ChatsPanel() {
     }
   }, [isCompactTwoColumn]);
 
-  useEffect(() => {
-    if (!isSingleColumn) return;
-    setMobileColumnView("sidebar");
-    setShowChatSettingsPanel(false);
-  }, [isSingleColumn]);
-
-  useEffect(() => {
-    if (!isSingleColumn) return;
-    if (selectedChatId) return;
-    setMobileColumnView("sidebar");
-  }, [isSingleColumn, selectedChatId]);
-
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (!memberMenuOpenFor) return;
-      const el = memberMenuRef.current;
-      if (el && !el.contains(event.target)) {
-        setMemberMenuOpenFor(null);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [memberMenuOpenFor]);
-
+  const redrawCrop = useEffectEvent(drawCropPreview);
   useEffect(() => {
     if (!cropPhoto?.url) return;
     const img = new Image();
@@ -210,16 +178,18 @@ export default function ChatsPanel() {
       cropImageRef.current = img;
       setCropOffset({ x: 0, y: 0 });
       setCropZoom(1);
-      drawCropPreview();
+      redrawCrop();
     };
     img.src = cropPhoto.url;
     return () => {
+      img.onload = null;
+      URL.revokeObjectURL(cropPhoto.url);
       if (cropImageRef.current === img) cropImageRef.current = null;
     };
   }, [cropPhoto]);
 
   useEffect(() => {
-    drawCropPreview();
+    redrawCrop();
   }, [cropZoom, cropOffset]);
 
   const [reactOpenFor, setReactOpenFor] = useState(null);
@@ -235,42 +205,31 @@ export default function ChatsPanel() {
   const typingTimersRef = useRef(new Map());
   const prevChatIdRef = useRef("");
 
-  const chatRoomRef = useRef(null);
-  const isSelectedMessageRequest = useMemo(
-    () =>
-      (messageRequests || []).some(
-        (request) => String(request.chatId || "") === String(selectedChatId || "")
-      ),
-    [messageRequests, selectedChatId]
-  );
+  const navigateDefaultChat = useCallback((to, options) => {
+    if (!isSingleColumn) navigate(to, options);
+  }, [isSingleColumn, navigate]);
 
   const { chats, setChats, loadChats, togglePin, deleteChat, markChatRead } =
     useChatsData({
       accessToken,
       routeChatId,
-      selectedChatId,
+      selectedChatId: routeChatId || selection,
       setSelectedChatId,
-      navigate,
-      keepSelectedWhenMissing: isSelectedMessageRequest || Boolean(routeChatId),
+      navigate: navigateDefaultChat,
+      keepSelectedWhenMissing: Boolean(routeChatId),
       userId: user?.id,
     });
 
-  // Derived
-  const selectedChat = useMemo(
-    () => chats.find((c) => String(c._id) === String(selectedChatId)),
-    [chats, selectedChatId]
-  );
+  const resolvedId = routeReady && !routeLoad.error && routeChatId === selection ? selection : "";
+  const selectedChat = resolvedId ? chats.find((chat) => String(chat._id) === resolvedId) : null;
+  const selectedIncomingRequest = resolvedId
+    ? messageRequests.find((request) => String(request.chatId || "") === resolvedId)
+    : null;
+  const selectedChatId = selectedChat || selectedIncomingRequest ? resolvedId : "";
   useEffect(() => {
-    const nextEmoji = String(selectedChat?.defaultSendEmoji || "").trim() || "ðŸ‘";
+    const nextEmoji = String(selectedChat?.defaultSendEmoji || "").trim() || "👍";
     setDefaultSendEmoji(nextEmoji);
   }, [selectedChatId, selectedChat?.defaultSendEmoji]);
-  const selectedIncomingRequest = useMemo(
-    () =>
-      (messageRequests || []).find(
-        (request) => String(request.chatId || "") === String(selectedChatId || "")
-      ) || null,
-    [messageRequests, selectedChatId]
-  );
   const isIncomingRequestThread = Boolean(selectedIncomingRequest);
   const selectedRequestStatus = String(selectedChat?.requestStatus || "accepted");
   const isPendingOutgoingRequest = selectedRequestStatus === "pending_outgoing";
@@ -280,11 +239,9 @@ export default function ChatsPanel() {
   const isHistoryOnlyChat = Boolean(selectedChat?.historyOnly);
   const {
     chatSettings,
-    setChatSettings,
+    mutePending,
     openSection,
     setOpenSection,
-    showMuteMenu,
-    setShowMuteMenu,
     updateChatSettings,
     setChatMute,
   } = useChatSettingsPanel({
@@ -297,36 +254,15 @@ export default function ChatsPanel() {
   const {
     groupSettings,
     setGroupSettings,
-    groupNameDraft,
-    setGroupNameDraft,
-    groupAvatarUploading,
-    addMemberToGroup,
-    saveGroupName,
-    uploadGroupAvatar,
-    removeMember,
-    makeAdmin,
-    removeAdmin,
-    approveJoin,
-    rejectJoin,
-    handleLeaveGroup: leaveGroup,
+    settingsBusy, settingsError, clearSettingsError, groupError, retryGroup,
+    runSettingsAction, updateGroup, addMemberToGroup, updateMember,
   } = useGroupManagement({
-    accessToken,
-    selectedChatId,
-    selectedChatType: selectedChat?.type,
-    friends,
-    isHangoutChat: selectedChat?.type === "hangout",
-    setErr,
-    loadChats,
-    setShowAddMembers,
-    setSelectedChatId,
+    accessToken, selectedChatId, selectedChatType: selectedChat?.type, loadChats,
   });
   const {
     attachmentsData,
-    setAttachmentsData,
     showSharedPanel,
     setShowSharedPanel,
-    mediaPanels,
-    setMediaPanels,
     openSharedPanel,
     sharedMediaGroups,
     sharedFileGroups,
@@ -366,20 +302,16 @@ export default function ChatsPanel() {
   const blockedByMe = Boolean(isDirectChat && blockStatus?.blockedByMe);
   const blockedByOther = Boolean(isDirectChat && blockStatus?.blockedByOther);
   const isBlocked = Boolean(blockedByMe || blockedByOther);
+  const composerDisabled = isBlocked || isRequestLockedThread || isHistoryOnlyChat;
   const {
     text,
     setText,
     showMentions,
     setShowMentions,
-    mentionQuery,
     setMentionQuery,
-    showEmojiPicker,
-    setShowEmojiPicker,
     mentionCandidates,
     onChangeText,
     insertMention,
-    insertEmoji,
-    handleToggleEmojiPicker,
   } = useMentionsAndEmoji({
     selectedChatMembers: selectedChat?.members,
   });
@@ -409,10 +341,8 @@ export default function ChatsPanel() {
     setText,
     setShowMentions,
     setMentionQuery,
-    setShowEmojiPicker,
   });
-  const isMuted =
-    Boolean(chatSettings?.muteUntil) && chatSettings.muteUntil > Date.now();
+  const isMuted = chatSettings.muteUntil ? chatSettings.muteUntil > Date.now() : Boolean(selectedChat?.settings?.isMuted);
   const nicknamesMap = useMemo(() => {
     if (groupSettings?.nicknames) return groupSettings.nicknames;
     if (selectedChat?.nicknames) return selectedChat.nicknames;
@@ -426,58 +356,65 @@ export default function ChatsPanel() {
     return map;
   }, [selectedChat?.members]);
 
-  const showSidebarColumn = !isSingleColumn || mobileColumnView === "sidebar";
+  const messageLoadError = messageLoad?.key === location.key ? messageLoad.error : "";
+  const mobileList = !routeChatId;
+  const mobileSettings = !mobileList && Boolean(selectedChatId) && !messageLoadError && mobileSettingsKey === location.key;
+  const displayedChatId = messageLoadError ? "" : selectedChatId;
+  const showSidebarColumn = !isSingleColumn || mobileList;
   const showChatRoomColumn = isSingleColumn
-    ? mobileColumnView === "chat" && Boolean(selectedChatId)
-    : !isCompactTwoColumn || !showChatSettingsPanel;
+    ? !mobileList && !mobileSettings
+    : !isCompactTwoColumn || !displayedChatId || !showChatSettingsPanel;
   const showSettingsColumn = isSingleColumn
-    ? mobileColumnView === "settings" && Boolean(selectedChatId)
-    : !isCompactTwoColumn
-      ? showChatSettingsPanel
-      : showChatSettingsPanel && Boolean(selectedChatId);
-  const chatRoomColClass = !isCompactTwoColumn
-    ? showChatSettingsPanel
-      ? "col-lg-6"
-      : "col-lg-9"
-    : "";
-  const rowLayoutClass = isSingleColumn
-    ? "is-single-col"
-    : isCompactTwoColumn
-      ? "is-compact-two-col"
-      : "";
+    ? mobileSettings
+    : showChatSettingsPanel && (Boolean(displayedChatId) || (!isCompactTwoColumn && !routeChatId));
+  const sidebarColClass = isSingleColumn ? "col-12" : isCompactTwoColumn ? "col-5" : "col-3";
+  const roomColClass = isSingleColumn ? "col-12" : isCompactTwoColumn ? "col-7" : showSettingsColumn ? "col-6" : "col-9";
+  const settingsColClass = isSingleColumn ? "col-12" : isCompactTwoColumn ? "col-7" : "col-3";
+  const activeRoomId = isSingleColumn && mobileList ? "" : selectedChatId;
+  const panelError = err || (routeReady && (!routeChatId || (isSingleColumn && mobileList)) ? routeLoad.error : "");
 
-  const openChatView = useCallback(() => {
-    if (isSingleColumn) {
-      setMobileColumnView("chat");
-    }
-    if (isCompactTwoColumn) {
-      setShowChatSettingsPanel(false);
-    }
-  }, [isCompactTwoColumn, isSingleColumn]);
+  function openChatView() {
+    if (isSingleColumn) focusRoom.current = true;
+    setMobileSettingsKey(null);
+    if (isCompactTwoColumn) setShowChatSettingsPanel(false);
+  }
 
-  const toggleSettingsView = useCallback(() => {
+  function toggleSettingsView() {
     if (isSingleColumn) {
-      setMobileColumnView((prev) => (prev === "settings" ? "chat" : "settings"));
-      return;
+      setMobileSettingsKey((key) => key === location.key ? null : location.key);
+    } else {
+      setShowChatSettingsPanel((visible) => !visible);
     }
-    setShowChatSettingsPanel((prev) => !prev);
-  }, [isSingleColumn]);
+  }
 
-  const closeSettingsView = useCallback(() => {
-    if (isSingleColumn) {
-      setMobileColumnView("chat");
-      return;
-    }
+  function closeSettingsView() {
+    setShowFindMessage(false);
+    setShowSharedPanel("");
+    setMobileSettingsKey(null);
     setShowChatSettingsPanel(false);
-  }, [isSingleColumn]);
+    focusRoom.current = true;
+  }
 
-  const handleBackToSidebar = useCallback(() => {
-    if (!isSingleColumn) return;
-    setMobileColumnView("sidebar");
-    setShowChatSettingsPanel(false);
-  }, [isSingleColumn]);
+  function handleBackToSidebar() {
+    focusChatList.current = true;
+    focusRoom.current = false;
+    navigate("/app/chats", { state: { previousChatId: routeChatId } });
+  }
 
+  useEffect(() => {
+    if (!isSingleColumn || !mobileList || !focusChatList.current) return;
+    focusChatList.current = false;
+    const target = sidebarColumn.current?.querySelector('[aria-current="true"]')
+      || sidebarColumn.current?.querySelector('input[type="search"]');
+    target?.focus();
+  }, [isSingleColumn, mobileList]);
 
+  useEffect(() => {
+    if (showChatRoomColumn && selectedChatId && focusRoom.current) {
+      focusRoom.current = false;
+      roomHeading.current?.focus();
+    }
+  }, [selectedChatId, showChatRoomColumn]);
   useChatSocketEvents({
     accessToken,
     selectedChatId,
@@ -710,837 +647,193 @@ export default function ChatsPanel() {
   }, [accessToken, selectedChatId, isDirectChat, selectedChat?.otherUser?.username, directPeer?.username]);
 
 
-  const settingsActions = selectedChatId ? (
-    <div className="chat-settings-find">
-      <div className="chat-settings-action-row">
-        <div className="chat-settings-action-item">
-          <button
-            type="button"
-            className="chat-settings-find-btn"
-            onClick={() => setShowFindMessage((v) => !v)}
-            title="Find message"
-          >
-            <img src={darkSearchIcon} alt="Find message" />
-          </button>
-          <div className="chat-settings-action-label">Search</div>
-        </div>
-        {!isGroupChat && (
-          <div className="chat-settings-action-item">
-            <button
-              type="button"
-              className="chat-settings-find-btn"
-              onClick={() => {
-                const username = String(
-                  selectedChat?.otherUser?.username || directPeer?.username || ""
-                )
-                  .replace(/^@+/, "")
-                  .trim();
-                if (!username) return;
-                navigate(`/app/profile/${encodeURIComponent(username)}`);
-              }}
-              title="Profile"
-            >
-              <img src={profileIcon} alt="Profile" />
-            </button>
-            <div className="chat-settings-action-label">Profile</div>
-          </div>
-        )}
-        <div className="chat-settings-action-item">
-          <button
-            type="button"
-            className={`chat-settings-find-btn ${isMuted ? "is-muted" : ""}`}
-            data-mute-toggle="true"
-            onClick={() => setShowMuteMenu((v) => !v)}
-            title="Notifications"
-          >
-            <img src={darkNotificationIcon} alt="Notifications" />
-            {isMuted && <span className="chat-settings-mute-label">Mute</span>}
-          </button>
-          <div className="chat-settings-action-label">
-            {isMuted ? "Unmute" : "Mute"}
-          </div>
-        </div>
-      </div>
-      {showMuteMenu && (
-        <div className="chat-mute-menu">
-          {MUTE_DURATION_OPTIONS.map((opt) => (
-            <button
-              key={opt.key}
-              type="button"
-              className="chat-mute-option"
-              onClick={() => {
-                setChatMute(selectedChatId, opt.ms);
-                setShowMuteMenu(false);
-              }}
-            >
-              {opt.label}
-            </button>
-          ))}
-          {isMuted && (
-            <button
-              type="button"
-              className="chat-mute-option chat-mute-option-clear"
-              onClick={() => {
-                setChatMute(selectedChatId, null);
-                setShowMuteMenu(false);
-              }}
-            >
-              Unmute
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  ) : null;
+  function openMemberProfile(member) {
+    const username = String(member?.username || "").replace(/^@+/, "").trim();
+    if (username) navigate(`/app/profile/${encodeURIComponent(username)}`);
+  }
 
-  const openMemberProfile = useCallback(
-    (member) => {
-      const username = String(member?.username || "")
-        .replace(/^@+/, "")
-        .trim();
-      if (!username) return;
-      navigate(`/app/profile/${encodeURIComponent(username)}`);
-    },
-    [navigate]
+  function closeOverlay() {
+    setShowFindMessage(false);
+    setShowSharedPanel("");
+    const trigger = overlayTrigger.current;
+    requestAnimationFrame(() => { if (trigger?.isConnected) trigger.focus(); });
+  }
+
+  const settingsActions = (
+    <div className="d-flex flex-wrap justify-content-center align-items-center gap-1 mb-2">
+      <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary" title="Find message" onClick={(event) => {
+        overlayTrigger.current = event.currentTarget;
+        setShowFindMessage(true);
+      }}>Search</button>
+      {!isGroupChat && (
+        <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary" onClick={() => openMemberProfile(directPeer)}>Profile</button>
+      )}
+      <SettingsMenu label={isMuted ? "Unmute" : "Mute"} title="Notifications" disabled={mutePending}>
+        <>
+            {MUTE_DURATION_OPTIONS.map(({ key, ms, label }) => (
+              <button key={key} type="button" className="dropdown-item" onClick={() => setChatMute(selectedChatId, ms)}>
+                {label}
+              </button>
+            ))}
+            {isMuted && (
+              <button type="button" className="dropdown-item" onClick={() => setChatMute(selectedChatId, null)}>Unmute</button>
+            )}
+          </>
+      </SettingsMenu>
+    </div>
   );
 
-  const groupMembersSection = groupSettings ? (
-    <AccordionSection
-      title="Chat members"
-      isOpen={openSection === "members"}
-      onToggle={() =>
-        setOpenSection(openSection === "members" ? "" : "members")
-      }
-    >
-      {selectedChat?.type === "group" &&
-        isGroupAdmin &&
-        (groupSettings.pendingJoinRequests || []).length > 0 && (
-          <div className="mb-3">
-            <div className="fw-semibold mb-2">Join requests</div>
-            <div className="list-group">
-              {groupSettings.pendingJoinRequests.map((r) => (
-                <div
-                  key={r.user.id}
-                  className="list-group-item d-flex justify-content-between align-items-center"
-                >
-                  <div className="d-flex align-items-center gap-2">
-                    {r.user.avatarUrl ? (
-                      <img
-                        src={
-                          r.user.avatarUrl.startsWith("http://") ||
-                          r.user.avatarUrl.startsWith("https://")
-                            ? r.user.avatarUrl
-                            : `${API_BASE}${r.user.avatarUrl}`
-                        }
-                        alt={r.user.username}
-                        width={28}
-                        height={28}
-                        style={{ borderRadius: "50%", objectFit: "cover" }}
-                      />
-                    ) : (
-                      <div className="chat-settings-member-fallback">
-                        {String(r.user.username || "?")
-                          .charAt(0)
-                          .toUpperCase()}
-                      </div>
-                    )}
-                    <div className="fw-semibold">{r.user.username}</div>
-                  </div>
-                  <div className="d-flex gap-2">
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-dark"
-                      onClick={() => approveJoin(r.user.id)}
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-outline-secondary"
-                      onClick={() => rejectJoin(r.user.id)}
-                    >
-                      Reject
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      <div className="list-group">
-        {(groupSettings.members || []).map((m) => {
-          const isCreator = String(m.id) === String(groupSettings.creator?.id);
-          const isAdminMember = (groupSettings.admins || []).some(
-            (a) => String(a.id) === String(m.id)
-          );
-          const profileUsername = String(m?.username || "")
-            .replace(/^@+/, "")
-            .trim();
-          const canOpenProfile = Boolean(profileUsername);
-          const isCreatorUser =
-            String(groupSettings.creator?.id) === String(user?.id);
-          const canRemove =
-            isGroupAdmin &&
-            !isCreator &&
-            String(m.id) !== String(user?.id) &&
-            (!isAdminMember || isCreatorUser);
+  const isCreatorUser = Boolean(user?.id && String(groupSettings?.creator?.id) === String(user.id));
+  const canEditName = isGroupChat && (!isHangoutChat || isGroupAdmin);
+  const canLeave = !isHangoutChat || !isCreatorUser;
 
-          return (
-            <div
-              key={m.id}
-              className={`list-group-item d-flex justify-content-between align-items-center chat-settings-member-row ${
-                canOpenProfile ? "is-clickable" : ""
-              }`}
-              onClick={
-                canOpenProfile
-                  ? () => {
-                      openMemberProfile(m);
-                    }
-                  : undefined
-              }
-              role={canOpenProfile ? "button" : undefined}
-              tabIndex={canOpenProfile ? 0 : undefined}
-              onKeyDown={
-                canOpenProfile
-                  ? (event) => {
-                      if (event.key !== "Enter" && event.key !== " ") return;
-                      event.preventDefault();
-                      openMemberProfile(m);
-                    }
-                  : undefined
-              }
-            >
-              <div className="d-flex align-items-center gap-2">
-                {m.avatarUrl ? (
-                  <img
-                    src={
-                      m.avatarUrl.startsWith("http://") ||
-                      m.avatarUrl.startsWith("https://")
-                        ? m.avatarUrl
-                        : `${API_BASE}${m.avatarUrl}`
-                    }
-                    alt={m.username}
-                    width={28}
-                    height={28}
-                    style={{ borderRadius: "50%", objectFit: "cover" }}
-                  />
-                ) : (
-                  <div className="chat-settings-member-fallback">
-                    {String(m.username || "?").charAt(0).toUpperCase()}
-                  </div>
-                )}
-                <div>
-                  <div className="fw-semibold">{m.username}</div>
-                  {isCreator && <div className="small text-muted">Creator</div>}
-                  {!isCreator && isAdminMember && (
-                    <div className="small text-muted">Admin</div>
-                  )}
-                </div>
-              </div>
-              {canRemove && (
-                <div
-                  className="chat-settings-member-actions"
-                  onClick={(event) => event.stopPropagation()}
-                  onKeyDown={(event) => event.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className="chat-settings-member-more"
-                    onClick={() =>
-                      setMemberMenuOpenFor((prev) =>
-                        String(prev) === String(m.id) ? null : m.id
-                      )
-                    }
-                    title="More"
-                  >
-                    <img src={moreIcon} alt="More" />
+  function memberRow(member) {
+    const isCreator = String(member.id) === String(groupSettings.creator?.id);
+    const isAdmin = (groupSettings.admins || []).some((admin) => String(admin.id) === String(member.id));
+    const canManage = isGroupAdmin && !isCreator && String(member.id) !== String(user?.id) && (!isAdmin || isCreatorUser);
+    return (
+      <div key={member.id} className="list-group-item px-1 d-flex align-items-center gap-1">
+        <button
+          type="button"
+          className="focus-ring focus-ring-secondary btn btn-sm text-body text-start text-wrap text-break d-flex align-items-center gap-2 flex-grow-1 overflow-hidden px-1"
+          disabled={!member.username?.trim()}
+          onClick={() => openMemberProfile(member)}
+        >
+          <MessageAvatar src={resolveAvatarUrl(member.avatarUrl)} name={member.username} size={28} />
+          <span className="overflow-hidden">
+            <span className="d-block fw-semibold">{member.username || "Unknown"}</span>
+            {isCreator && <span className="small text-body-secondary">Creator</span>}
+            {!isCreator && isAdmin && <span className="small text-body-secondary">Admin</span>}
+          </span>
+        </button>
+        {canManage && (
+          <SettingsMenu label="…" title={`Manage ${member.username}`} disabled={settingsBusy}>
+            <>
+                {!isHangoutChat && (
+                  <button type="button" className="dropdown-item" onClick={() => updateMember(member.id, isAdmin ? "removeAdmin" : "makeAdmin")}>
+                    {isAdmin ? "Remove admin" : "Make admin"}
                   </button>
-                  {String(memberMenuOpenFor) === String(m.id) && (
-                    <div className="chat-settings-member-menu" ref={memberMenuRef}>
-                      {!isAdminMember && (
-                        <button
-                          type="button"
-                          className="chat-settings-menu-item chat-settings-menu-item-admin"
-                          onClick={() => {
-                            makeAdmin(m.id);
-                            setMemberMenuOpenFor(null);
-                          }}
-                        >
-                          <img src={darkMakeAdminIcon} alt="" aria-hidden="true" />
-                          <span>Make admin</span>
-                        </button>
-                      )}
-                      {isAdminMember && isCreatorUser && (
-                        <button
-                          type="button"
-                          className="chat-settings-menu-item"
-                          onClick={() => {
-                            removeAdmin(m.id);
-                            setMemberMenuOpenFor(null);
-                          }}
-                        >
-                          <img src={darkRemoveIcon} alt="" aria-hidden="true" />
-                          <span>Remove admin</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="chat-settings-menu-item"
-                        onClick={() => {
-                          setRemoveMemberTarget({
-                            id: m.id,
-                            username: m.username,
-                          });
-                          setMemberMenuOpenFor(null);
-                        }}
-                      >
-                        <img src={darkRemoveIcon} alt="" aria-hidden="true" />
-                        <span>Remove member</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+                )}
+                <button type="button" className="dropdown-item text-danger" onClick={() => setRemoveMemberTarget(member)}>
+                  Remove member
+                </button>
+              </>
+          </SettingsMenu>
+        )}
+      </div>
+    );
+  }
+
+  function section(id, title, children) {
+    return (
+      <AccordionSection title={title} isOpen={openSection === id} onToggle={() => setOpenSection(openSection === id ? "" : id)}>
+        {children}
+      </AccordionSection>
+    );
+  }
+
+  const groupMembersSection = groupSettings && section("members", "Chat members", (
+    <>
+      {!isHangoutChat && isGroupAdmin && groupSettings.pendingJoinRequests?.length > 0 && (
+        <div className="mb-2">
+          <h3 className="h6">Join requests</h3>
+          {groupSettings.pendingJoinRequests.map(({ user: applicant }) => (
+            <div key={applicant.id} className="border-bottom py-2">
+              <div className="d-flex align-items-center gap-2 text-break mb-1">
+                <MessageAvatar src={resolveAvatarUrl(applicant.avatarUrl)} name={applicant.username} size={28} />
+                {applicant.username}
+              </div>
+              <div className="d-flex flex-wrap gap-1">
+                <button type="button" className="btn btn-sm btn-dark" disabled={settingsBusy} onClick={() => updateMember(applicant.id, "approveJoin")}>Approve</button>
+                <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary" disabled={settingsBusy} onClick={() => updateMember(applicant.id, "rejectJoin")}>Reject</button>
+              </div>
             </div>
-          );
-        })}
-        {selectedChat?.type === "group" && (
-          <button
-            type="button"
-            className="list-group-item list-group-item-action chat-settings-member-add"
-            onClick={handleToggleAddMembers}
-          >
-            <div className="d-flex align-items-center gap-2">
-              <img src={darkAddMemberIcon} alt="" aria-hidden="true" />
-              <span>Add members</span>
-            </div>
+          ))}
+        </div>
+      )}
+      <div className="list-group">
+        {(groupSettings.members || []).map(memberRow)}
+        {!isHangoutChat && (
+          <button type="button" className="list-group-item list-group-item-action text-wrap" disabled={settingsBusy} onClick={() => setShowAddMembers(true)}>
+            Add members
           </button>
         )}
       </div>
+    </>
+  ));
 
-      {selectedChat?.type === "group" && (
-        <>
-          {showAddMembers && selectedChat?.type === "group" && (
-            <div className="chat-modal-overlay">
-              <div className="chat-modal">
-                <div className="chat-modal-header">
-                  <div className="fw-semibold">Add members</div>
-                  <button
-                    type="button"
-                    className="chat-modal-close"
-                    onClick={() => setShowAddMembers(false)}
-                  >
-                    x
-                  </button>
-                </div>
-                  <GroupAddMembersPanel
-                    friends={friends}
-                    onAddMember={addMemberToGroup}
-                    existingMembers={groupSettings.members || []}
-                    API_BASE={API_BASE}
-                  />
-              </div>
-            </div>
-          )}
-        </>
-      )}
-    </AccordionSection>
-  ) : null;
+  function savePrivacy(key, value) {
+    if (!isGroupAdmin) return;
+    updateGroup({ [key]: value }, () => {
+      if (key !== "allowAnyoneCall") return;
+      setChats((prev) => prev.map((chat) => String(chat._id) === selectedChatId
+        ? { ...chat, allowAnyoneCall: value, messagingCaps: { ...chat.messagingCaps, calls: value || isGroupAdmin } }
+        : chat));
+    });
+  }
 
-  const settingsSections = selectedChatId ? (
+  const settingsSections = (
     <>
-      <AccordionSection
-        title="Personalization"
-        isOpen={openSection === "personalization"}
-        onToggle={() =>
-          setOpenSection(
-            openSection === "personalization" ? "" : "personalization"
-          )
-        }
-      >
-        {isGroupChat && groupSettings && (
-          <div className="mb-1">
-            <button
-              type="button"
-              className="btn btn-sm btn-outline-primary w-100 chat-settings-btn-row"
-              onClick={() => setShowGroupNameModal(true)}
-              disabled={isHangoutChat && !isGroupAdmin}
-            >
-              <span className="chat-settings-personal-icon-wrap" aria-hidden="true">
-                <img
-                  src={settingsEditIcon}
-                  alt=""
-                  aria-hidden="true"
-                  className="chat-settings-personal-icon"
-                />
-              </span>
-              <span>Change Group Name</span>
-            </button>
-          </div>
-        )}
-        {isGroupChat && groupSettings && (
-          <div className="mb-1">
-            <button
-              type="button"
-              className="btn btn-sm btn-outline-primary w-100 chat-settings-btn-row"
-              onClick={() => groupPhotoInputRef.current?.click()}
-              disabled={!isGroupAdmin}
-            >
-              <span className="chat-settings-personal-icon-wrap" aria-hidden="true">
-                <img
-                  src={settingsImageIcon}
-                  alt=""
-                  aria-hidden="true"
-                  className="chat-settings-personal-icon"
-                />
-              </span>
-              <span>Change Group Photo</span>
-            </button>
-            <input
-              ref={groupPhotoInputRef}
-              type="file"
-              accept="image/*"
-              className="d-none"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  setCropPhoto({
-                    file,
-                    url: URL.createObjectURL(file),
-                  });
-                }
-                e.target.value = "";
-              }}
-              disabled={!isGroupAdmin}
-            />
-          </div>
-        )}
-        {selectedChat && (
-          <div className="mb-1">
-            <button
-              type="button"
-              className="btn btn-sm btn-outline-primary w-100 chat-settings-btn-row"
-              onClick={() => setShowNicknamesModal(true)}
-            >
-              <span className="chat-settings-personal-icon-wrap" aria-hidden="true">
-                <img
-                  src={settingsNicknameIcon}
-                  alt=""
-                  aria-hidden="true"
-                  className="chat-settings-personal-icon"
-                />
-              </span>
-              <span>Edit nicknames</span>
-            </button>
-          </div>
-        )}
-        {selectedChat && (
-          <div className="mb-1">
-            <button
-              type="button"
-              className="btn btn-sm btn-outline-primary w-100 chat-settings-btn-row"
-              onClick={() => setShowEmojiModal(true)}
-            >
-              <span className="chat-settings-emoji-icon" aria-hidden="true">
-                {defaultSendEmoji}
-              </span>
-              <span>Edit emoji</span>
-            </button>
-          </div>
-        )}
-      </AccordionSection>
-
+      {section("personalization", "Personalization", (
+        <div className="d-grid gap-1">
+          {groupSettings && (
+            <>
+              <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary text-wrap" onClick={() => setShowGroupNameModal(true)} disabled={!canEditName || settingsBusy}>Change Group Name</button>
+              <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary text-wrap" onClick={() => groupPhotoInputRef.current?.click()} disabled={!isGroupAdmin || settingsBusy}>Change Group Photo</button>
+              <input ref={groupPhotoInputRef} type="file" accept="image/*" className="d-none" disabled={!isGroupAdmin || settingsBusy} onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) setCropPhoto({ file, url: URL.createObjectURL(file) });
+                event.target.value = "";
+              }} />
+            </>
+          )}
+          <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary" disabled={settingsBusy} onClick={() => setShowNicknamesModal(true)}>Edit nicknames</button>
+          <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary" disabled={settingsBusy} onClick={() => setShowEmojiModal(true)}>
+            <span aria-hidden="true">{defaultSendEmoji} </span>Edit emoji
+          </button>
+        </div>
+      ))}
       {isGroupChat && groupMembersSection}
-
-      <AccordionSection
-        title="Privacy"
-        isOpen={openSection === "privacy"}
-        onToggle={() =>
-          setOpenSection(openSection === "privacy" ? "" : "privacy")
-        }
-      >
-        <div className="form-check form-switch">
-          <input
-            className="form-check-input"
-            type="checkbox"
-            id="read-receipts"
-            checked={chatSettings.readReceipts !== false}
-            onChange={(e) => {
-              updateChatSettings({ readReceipts: e.target.checked });
-            }}
-          />
-          <label className="form-check-label" htmlFor="read-receipts">
+      {section("privacy", "Privacy", (
+        <div className="d-flex flex-column gap-2 small text-break">
+          <label className="d-flex align-items-center gap-2">
+            <input type="checkbox" role="switch" checked={chatSettings.readReceipts !== false} onChange={(event) => updateChatSettings({ readReceipts: event.target.checked })} />
             Read receipts
           </label>
-        </div>
-        <div className="form-check form-switch">
-          <input
-            className="form-check-input"
-            type="checkbox"
-            id="typing-indicators"
-            checked={chatSettings.typingIndicators !== false}
-            onChange={(e) => {
-              updateChatSettings({
-                typingIndicators: e.target.checked,
-              });
-            }}
-          />
-          <label className="form-check-label" htmlFor="typing-indicators">
+          <label className="d-flex align-items-center gap-2">
+            <input type="checkbox" role="switch" checked={chatSettings.typingIndicators !== false} onChange={(event) => updateChatSettings({ typingIndicators: event.target.checked })} />
             Typing indicators
           </label>
+          {groupSettings && !isHangoutChat && (
+            <>
+              <label className="d-flex align-items-center gap-2">
+                <input type="checkbox" role="switch" checked={groupSettings.requireAdminApproval === true} disabled={!isGroupAdmin || settingsBusy} onChange={(event) => savePrivacy("requireAdminApproval", event.target.checked)} />
+                Request admin approval
+              </label>
+              <p className="text-body-secondary mb-0">Require an admin to approve all requests to join the group chat.</p>
+            </>
+          )}
+          {GROUP_CALLS_ENABLED && isGroupChat && groupSettings && (
+            <label className="d-flex align-items-center gap-2">
+              <input type="checkbox" role="switch" checked={groupSettings.allowAnyoneCall !== false} disabled={!isGroupAdmin || settingsBusy} onChange={(event) => savePrivacy("allowAnyoneCall", event.target.checked)} />
+              Allow anyone to call
+            </label>
+          )}
         </div>
-        {selectedChat?.type === "group" && groupSettings && (
-          <div className="form-check form-switch">
-            <input
-              className="form-check-input"
-              type="checkbox"
-              id="group-join-approval"
-              checked={groupSettings.requireAdminApproval === true}
-              disabled={!isGroupAdmin}
-              onChange={(e) => {
-                const nextValue = e.target.checked;
-                setErr("");
-                chatsApi
-                  .updateGroup(accessToken, selectedChatId, {
-                    requireAdminApproval: nextValue,
-                  })
-                  .then(() => {
-                    setGroupSettings((prev) =>
-                      prev ? { ...prev, requireAdminApproval: nextValue } : prev
-                    );
-                  })
-                  .catch((err) => setErr(err.message));
-              }}
-            />
-            <label className="form-check-label" htmlFor="group-join-approval">
-              Request admin approval
-            </label>
-            <div className="form-text">
-              Require an admin to approve all requests to join the group chat.
-            </div>
-          </div>
-        )}
-        {GROUP_CALLS_ENABLED && isGroupChat && groupSettings && (
-          <div className="form-check form-switch mt-2">
-            <input
-              className="form-check-input"
-              type="checkbox"
-              id="group-allow-anyone-call"
-              checked={groupSettings.allowAnyoneCall !== false}
-              disabled={!isGroupAdmin}
-              onChange={(e) => {
-                const nextValue = e.target.checked;
-                setErr("");
-                chatsApi
-                  .updateGroup(accessToken, selectedChatId, {
-                    allowAnyoneCall: nextValue,
-                  })
-                  .then(() => {
-                    setGroupSettings((prev) =>
-                      prev ? { ...prev, allowAnyoneCall: nextValue } : prev
-                    );
-                    setChats((prev) =>
-                      prev.map((chat) => {
-                        if (String(chat._id) !== String(selectedChatId)) return chat;
-                        const isAdmin =
-                          String(groupSettings.creator?.id || "") === String(user?.id || "") ||
-                          (groupSettings.admins || []).some(
-                            (admin) => String(admin.id) === String(user?.id || "")
-                          );
-                        return {
-                          ...chat,
-                          allowAnyoneCall: nextValue,
-                          messagingCaps: {
-                            ...(chat.messagingCaps || {}),
-                            calls: nextValue || isAdmin,
-                          },
-                        };
-                      })
-                    );
-                  })
-                  .catch((error) => setErr(error.message));
-              }}
-            />
-            <label className="form-check-label" htmlFor="group-allow-anyone-call">
-              Allow anyone can call
-            </label>
-          </div>
-        )}
-      </AccordionSection>
-
-      {!isGroupChat && (
-        <AccordionSection
-          title="Safety (Danger zone)"
-          isOpen={openSection === "safety"}
-          onToggle={() =>
-            setOpenSection(openSection === "safety" ? "" : "safety")
-          }
-        >
-          <button
-            type="button"
-            className={`btn btn-sm w-100 ${
-              blockedByMe ? "btn-outline-danger" : "btn-danger"
-            }`}
-            onClick={handleToggleBlock}
-          >
-            {blockedByMe ? "Unblock user" : "Block user"}
-          </button>
-        </AccordionSection>
-      )}
-
-      <AccordionSection
-        title="Shared"
-        isOpen={openSection === "shared"}
-        onToggle={() => setOpenSection(openSection === "shared" ? "" : "shared")}
-      >
-        {(() => {
-          const tabs = ["media", "files", "links"];
-          const labels = {
-            media: "Shared media",
-            files: "Shared files",
-            links: "Shared links",
-          };
-          const active = tabs.includes(showSharedPanel)
-            ? showSharedPanel
-            : "";
-          const activeIndex = tabs.indexOf(active);
-          return (
-            <div className="chat-shared-switch" data-active={active}>
-              {activeIndex >= 0 && (
-                <div
-                  className="chat-shared-switch-indicator"
-                  style={{
-                    transform: `translateX(calc(${activeIndex} * (100% + var(--switch-gap))))`,
-                  }}
-                />
-              )}
-              {tabs.map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  className={`chat-shared-switch-btn ${
-                    active === tab ? "is-active" : ""
-                  }`}
-                  onClick={() => openSharedPanel(tab)}
-                >
-                  {labels[tab]}
-                </button>
-              ))}
-            </div>
-          );
-        })()}
-      </AccordionSection>
+      ))}
+      {!isGroupChat && section("safety", "Safety (Danger zone)", (
+        <button type="button" className="btn btn-sm btn-outline-danger w-100 text-wrap" disabled={!directPeerId || settingsBusy} onClick={() => setBlockModalOpen(true)}>
+          {blockedByMe ? "Unblock user" : "Block user"}
+        </button>
+      ))}
+      {section("shared", "Shared", (
+        <SharedTabs active={showSharedPanel} onSelect={(kind) => {
+          overlayTrigger.current = document.activeElement;
+          openSharedPanel(kind);
+        }} />
+      ))}
     </>
-  ) : null;
-
-  const groupNameModal = (
-    <GroupNameModal
-      isOpen={showGroupNameModal}
-      isGroupChat={isGroupChat}
-      isHangoutChat={isHangoutChat}
-      isGroupAdmin={isGroupAdmin}
-      groupNameDraft={groupNameDraft}
-      onGroupNameDraftChange={(e) => setGroupNameDraft(e.target.value)}
-      onSave={() => {
-        saveGroupName();
-        setShowGroupNameModal(false);
-      }}
-      onClose={() => setShowGroupNameModal(false)}
-    />
   );
-
-  const removeMemberModal = removeMemberTarget ? (
-    <div className="chat-modal-overlay">
-      <div className="chat-modal">
-        <div className="chat-modal-header">
-          <div className="fw-semibold">Remove From Chat?</div>
-          <button
-            type="button"
-            className="chat-modal-close"
-            onClick={() => setRemoveMemberTarget(null)}
-          >
-            x
-          </button>
-        </div>
-        <div className="text-muted small mb-3 text-center">
-          Are you sure you want to remove{" "}
-          <strong>{removeMemberTarget.username}</strong> from the group chat?
-          Sending and receiving new messages will no longer be available for
-          him.
-        </div>
-        <div className="d-flex gap-2">
-          <button
-            type="button"
-            className="btn btn-secondary w-100"
-            onClick={() => setRemoveMemberTarget(null)}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn-dark w-100"
-            onClick={() => {
-              removeMember(removeMemberTarget.id);
-              setRemoveMemberTarget(null);
-            }}
-          >
-            Remove from chat
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
-
-  const editEmojiModal = showEmojiModal ? (
-    <div className="chat-modal-overlay">
-      <div className="chat-modal">
-        <div className="chat-modal-header">
-          <div className="fw-semibold">Edit emoji</div>
-          <button
-            type="button"
-            className="chat-modal-close"
-            onClick={() => setShowEmojiModal(false)}
-          >
-            x
-          </button>
-        </div>
-        <div className="chat-emoji-current-row">
-          <span>Current emoji:</span>
-          <span className="chat-emoji-current">{defaultSendEmoji}</span>
-        </div>
-        <EmojiPicker
-          onEmojiClick={async (emojiData) => {
-            const nextEmoji = String(emojiData?.emoji || "").trim();
-            if (!nextEmoji) return;
-            setShowEmojiModal(false);
-            if (!accessToken || !selectedChatId) return;
-            try {
-              await chatsApi.updateGroup(accessToken, selectedChatId, {
-                defaultSendEmoji: nextEmoji,
-              });
-              setDefaultSendEmoji(nextEmoji);
-              setChats((prev) =>
-                prev.map((c) =>
-                  String(c._id) === String(selectedChatId)
-                    ? { ...c, defaultSendEmoji: nextEmoji }
-                    : c
-                )
-              );
-              setGroupSettings((prev) =>
-                prev ? { ...prev, defaultSendEmoji: nextEmoji } : prev
-              );
-            } catch (e) {
-              setErr(e.message);
-            }
-          }}
-          previewConfig={{ showPreview: false }}
-          height={360}
-          width={390}
-        />
-      </div>
-    </div>
-  ) : null;
-
-  const cropPhotoModal = cropPhoto ? (
-    <div className="chat-modal-overlay">
-      <div className="chat-modal chat-crop-modal">
-        <div className="chat-modal-header">
-          <div className="fw-semibold">Crop group photo</div>
-          <button
-            type="button"
-            className="chat-modal-close"
-            onClick={() => {
-              if (cropPhoto?.url) URL.revokeObjectURL(cropPhoto.url);
-              setCropPhoto(null);
-            }}
-          >
-            x
-          </button>
-        </div>
-        <div className="chat-crop-body">
-          <div
-            className="chat-crop-canvas-wrap"
-            onMouseDown={(e) => {
-              cropDragRef.current = {
-                x: e.clientX,
-                y: e.clientY,
-                dragging: true,
-              };
-            }}
-            onMouseMove={(e) => {
-              if (!cropDragRef.current.dragging) return;
-              const dx = e.clientX - cropDragRef.current.x;
-              const dy = e.clientY - cropDragRef.current.y;
-              cropDragRef.current.x = e.clientX;
-              cropDragRef.current.y = e.clientY;
-              setCropOffset((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
-            }}
-            onMouseUp={() => {
-              cropDragRef.current.dragging = false;
-            }}
-            onMouseLeave={() => {
-              cropDragRef.current.dragging = false;
-            }}
-          >
-            <canvas
-              ref={cropCanvasRef}
-              className="chat-crop-canvas"
-              width={240}
-              height={240}
-            />
-          </div>
-          <div className="chat-crop-controls">
-            <label className="small text-muted">Zoom</label>
-            <input
-              type="range"
-              min="1"
-              max="3"
-              step="0.01"
-              value={cropZoom}
-              onChange={(e) => setCropZoom(Number(e.target.value))}
-            />
-          </div>
-        </div>
-        <div className="d-flex gap-2 mt-3">
-          <button
-            type="button"
-            className="btn btn-secondary w-100"
-            onClick={() => {
-              if (cropPhoto?.url) URL.revokeObjectURL(cropPhoto.url);
-              setCropPhoto(null);
-            }}
-            disabled={cropUploading}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary w-100"
-            onClick={() => {
-              const canvas = cropCanvasRef.current;
-              if (!canvas) return;
-              setCropUploading(true);
-              canvas.toBlob((blob) => {
-                if (!blob) return;
-                const file = new File([blob], "group-photo.png", {
-                  type: "image/png",
-                });
-                uploadGroupAvatar(file)
-                  .finally(() => {
-                    if (cropPhoto?.url) URL.revokeObjectURL(cropPhoto.url);
-                    setCropPhoto(null);
-                    setCropUploading(false);
-                  });
-              }, "image/png");
-            }}
-            disabled={cropUploading}
-          >
-            {cropUploading ? "Uploading..." : "Confirm"}
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
 
   const nicknameMembers = useMemo(() => {
     const source =
@@ -1558,79 +851,162 @@ export default function ChatsPanel() {
       .filter((m) => m.id);
   }, [groupSettings?.members, selectedChat]);
 
-  function handleSaveNickname(memberId, value) {
-    const nextValue = String(value || "").trim();
-    setErr("");
-    chatsApi
-      .updateGroup(accessToken, selectedChatId, {
-        nicknameUserId: memberId,
-        nickname: nextValue,
-      })
-      .then(() => {
-        setChats((prev) =>
-          prev.map((c) => {
-            if (String(c._id) !== String(selectedChatId)) {
-              return c;
-            }
-            const nextNicknames = {
-              ...(c.nicknames || {}),
-            };
-            if (nextValue) {
-              nextNicknames[memberId] = nextValue;
-            } else {
-              delete nextNicknames[memberId];
-            }
-            return { ...c, nicknames: nextNicknames };
-          })
-        );
-        setGroupSettings((prev) => {
-          if (!prev) return prev;
-          const nextNicknames = {
-            ...(prev.nicknames || {}),
-          };
-          if (nextValue) {
-            nextNicknames[memberId] = nextValue;
-          } else {
-            delete nextNicknames[memberId];
-          }
-          return { ...prev, nicknames: nextNicknames };
-        });
-        setEditingUserId(null);
-        setNicknameDraft("");
-      })
-      .catch((e) => setErr(e.message));
+  function closeSettingsDialog() {
+    clearSettingsError();
+    setShowGroupNameModal(false);
+    setShowNicknamesModal(false);
+    setShowAddMembers(false);
+    setShowEmojiModal(false);
+    setRemoveMemberTarget(null);
+    setCropPhoto(null);
+    setBlockModalOpen(false);
+    setLeaveGroupModalOpen(false);
   }
 
-  const nicknamesModal = (
-    <NicknamesModal
-      isOpen={showNicknamesModal}
-      selectedChatId={selectedChatId}
-      nicknameMembers={nicknameMembers}
-      nicknamesMap={nicknamesMap}
-      editingUserId={editingUserId}
-      nicknameDraft={nicknameDraft}
-      setEditingUserId={setEditingUserId}
-      setNicknameDraft={setNicknameDraft}
-      onSaveNickname={handleSaveNickname}
-      onClose={() => setShowNicknamesModal(false)}
-      resolveAvatarUrl={resolveAvatarUrl}
-      editIcon={editIcon}
-    />
+  const settingsDialogOpen = showNicknamesModal || showGroupNameModal || showAddMembers || showEmojiModal
+    || Boolean(cropPhoto || removeMemberTarget) || blockModalOpen || leaveGroupModalOpen;
+  const dialogProps = { busy: settingsBusy, error: settingsError, onClose: closeSettingsDialog };
+
+  async function saveGroupName(name) {
+    if (canEditName && await updateGroup({ name }, undefined, true)) closeSettingsDialog();
+  }
+
+  function saveNickname(memberId, value) {
+    const nickname = String(value || "").trim();
+    const apply = (chat) => {
+      const nicknames = { ...chat.nicknames };
+      if (nickname) nicknames[memberId] = nickname;
+      else delete nicknames[memberId];
+      return { ...chat, nicknames };
+    };
+    return runSettingsAction(
+      () => chatsApi.updateGroup(accessToken, selectedChatId, { nicknameUserId: memberId, nickname }),
+      () => {
+        setChats((prev) => prev.map((chat) => String(chat._id) === selectedChatId ? apply(chat) : chat));
+        setGroupSettings((prev) => prev && apply(prev));
+      }
+    );
+  }
+
+  async function saveEmoji({ emoji }) {
+    if (!emoji) return;
+    const saved = await updateGroup({ defaultSendEmoji: emoji }, () => {
+      setDefaultSendEmoji(emoji);
+      setChats((prev) => prev.map((chat) => String(chat._id) === selectedChatId ? { ...chat, defaultSendEmoji: emoji } : chat));
+    });
+    if (saved) closeSettingsDialog();
+  }
+
+  async function savePhoto() {
+    const canvas = cropCanvasRef.current;
+    if (!canvas || !cropImageRef.current || !isGroupAdmin) return;
+    const saved = await runSettingsAction(async () => {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!blob) throw new Error("Unable to prepare the group photo.");
+      return chatsApi.uploadGroupAvatar(accessToken, selectedChatId, new File([blob], "group-photo.png", { type: "image/png" }));
+    }, ({ avatarUrl }) => {
+      if (avatarUrl) setGroupSettings((prev) => prev && { ...prev, avatarUrl });
+    }, true);
+    if (saved) closeSettingsDialog();
+  }
+
+  function confirmDialog(title, message, label, action) {
+    return (
+      <SettingsDialog {...dialogProps} title={title}>
+        <p className="mb-0 text-break">{message}</p>
+        <div className="d-flex justify-content-end flex-wrap gap-2">
+          <button type="button" className="btn border border-secondary text-body focus-ring focus-ring-secondary" onClick={closeSettingsDialog}>Cancel</button>
+          <button type="button" className="btn btn-danger" onClick={async () => {
+            if (await action()) closeSettingsDialog();
+          }}>{label}</button>
+        </div>
+      </SettingsDialog>
+    );
+  }
+
+  function renderSettingsDialogs() {
+    return (
+    <>
+      {showGroupNameModal && groupSettings && canEditName && (
+        <GroupNameModal {...dialogProps} name={groupSettings.name} onSave={saveGroupName} />
+      )}
+      {showNicknamesModal && (
+        <NicknamesModal {...dialogProps} nicknameMembers={nicknameMembers} nicknamesMap={nicknamesMap} onSaveNickname={saveNickname} resolveAvatarUrl={resolveAvatarUrl} clearError={clearSettingsError} />
+      )}
+      {showAddMembers && groupSettings && !isHangoutChat && (
+        <SettingsDialog {...dialogProps} title="Add members">
+          <GroupAddMembersPanel friends={friends} onAddMember={addMemberToGroup} onClose={closeSettingsDialog} existingMembers={groupSettings.members || []} resolveAvatarUrl={resolveAvatarUrl} />
+        </SettingsDialog>
+      )}
+      {showEmojiModal && (
+        <SettingsDialog {...dialogProps} title="Edit emoji">
+          <div>Current emoji: {defaultSendEmoji}</div>
+          <EmojiPicker onEmojiClick={saveEmoji} theme={dark ? Theme.DARK : Theme.LIGHT} previewConfig={{ showPreview: false }} height="min(45vh, 360px)" width="100%" />
+        </SettingsDialog>
+      )}
+      {cropPhoto && isGroupAdmin && (
+        <SettingsDialog {...dialogProps} title="Crop group photo">
+          <canvas
+            ref={cropCanvasRef}
+            className="mw-100 rounded-3 mx-auto border"
+            width={240}
+            height={240}
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId);
+              cropDragRef.current = { x: event.clientX, y: event.clientY };
+            }}
+            onPointerMove={(event) => {
+              if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+              const dx = event.clientX - cropDragRef.current.x;
+              const dy = event.clientY - cropDragRef.current.y;
+              cropDragRef.current = { x: event.clientX, y: event.clientY };
+              setCropOffset((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
+            }}
+          />
+          <label className="small text-body-secondary">Zoom
+            <input type="range" className="form-range" min="1" max="3" step="0.01" value={cropZoom} onChange={(event) => setCropZoom(Number(event.target.value))} />
+          </label>
+          <div className="d-flex justify-content-end gap-2">
+            <button type="button" className="btn border border-secondary text-body focus-ring focus-ring-secondary" onClick={closeSettingsDialog}>Cancel</button>
+            <button type="button" className="btn btn-dark" onClick={savePhoto}>Confirm</button>
+          </div>
+        </SettingsDialog>
+      )}
+      {removeMemberTarget && isGroupAdmin && confirmDialog(
+        "Remove From Chat?", `Remove ${removeMemberTarget.username} from this chat? They will no longer be able to send or receive new messages.`,
+        "Remove from chat", () => updateMember(removeMemberTarget.id, "removeMember")
+      )}
+      {blockModalOpen && directPeerId && confirmDialog(
+        blockedByMe ? "Unblock user" : "Block user",
+        blockedByMe ? `Unblock ${directPeerName} so they can message you again?` : `Block ${directPeerName} so they cannot message you?`,
+        blockedByMe ? "Unblock" : "Block",
+        () => runSettingsAction(() => blockedByMe ? friendsApi.unblock(accessToken, directPeerId) : friendsApi.block(accessToken, directPeerId), undefined, true)
+      )}
+      {leaveGroupModalOpen && canLeave && confirmDialog(
+        "Leave chat", "Are you sure you want to leave?", "Leave",
+        () => runSettingsAction(() => chatsApi.leaveGroup(accessToken, selectedChatId), () => {
+          setMessages([]);
+          setSelectedChatId("");
+          navigate("/app/chats");
+        }, true)
+      )}
+    </>
+    );
+  }
+
+  const visibleMessages = messages.filter(
+    (m) => String(m.chatId) === selectedChatId && !hiddenMessageIds.has(String(m.id || m._id))
   );
+  const {
+    findQuery,
+    setFindQuery,
+    findResults,
+    highlightMatches,
+  } = useFindInChat({ visibleMessages });
 
   // Effects
-  // initial load
   useEffect(() => {
-    if (!accessToken) return;
-    loadChats().catch((e) => setErr(e.message));
-  }, [accessToken, routeChatId]);
-
-  useEffect(() => {
-    if (!routeChatId) return;
-    const nextId = String(routeChatId);
-    if (String(selectedChatId) !== nextId) {
-      setSelectedChatId(nextId);
-    }
+    setSelectedChatId(String(routeChatId || ""));
   }, [routeChatId]);
 
   useEffect(() => {
@@ -1654,26 +1030,29 @@ export default function ChatsPanel() {
     setReplyingTo(null);
     setReactOpenFor(null);
     setMoreOpenFor(null);
+    setReactionModal(null);
     setShowMentions(false);
     setMentionQuery("");
-    setShowEmojiPicker(false);
+    setText("");
     setShowFindMessage(false);
     setShowSharedPanel("");
-    setShowMuteMenu(false);
+    setBlockModalOpen(false);
+    setRemoveMemberTarget(null);
+    setShowEmojiModal(false);
+    setCropPhoto(null);
     setShowAddMembers(false);
     setShowGroupNameModal(false);
     setShowNicknamesModal(false);
     setUnsendModal(null);
     setLeaveGroupModalOpen(false);
     setMediaViewer(null);
-    setEditingUserId(null);
-    setNicknameDraft("");
+    setFindQuery("");
   }, [
     selectedChatId,
     setMentionQuery,
-    setShowEmojiPicker,
+    setText,
     setShowMentions,
-    setShowMuteMenu,
+    setFindQuery,
     setShowSharedPanel,
   ]);
 
@@ -1686,47 +1065,23 @@ export default function ChatsPanel() {
       .catch(() => {});
   }, [accessToken]);
 
-  // when selected chat changes: join room + load messages
+  // Serialize initial room loads so an older response cannot replace a newer room.
+  const loadRouteMessages = useEffectEvent(loadMessages);
   useEffect(() => {
-    if (!accessToken || !selectedChatId) return;
-
-    socket.emit("chat:join", { chatId: selectedChatId });
-    loadMessages(selectedChatId).catch((e) => setErr(e.message));
-  }, [accessToken, selectedChatId]);
-
-  useEffect(() => {
-    function onDocMouseDown(e) {
-      // only run when picker is open
-      if (!reactOpenFor && !moreOpenFor) return;
-
-      const pickerEl = e.target.closest(".msg-react-picker");
-      const toggleBtn = e.target.closest('[data-react-toggle="true"]');
-      const moreMenu = e.target.closest(".msg-more-menu");
-      const moreToggle = e.target.closest('[data-more-toggle="true"]');
-
-      // If click is inside picker or on the emoji button, do nothing
-      if (pickerEl || toggleBtn || moreMenu || moreToggle) return;
-
-      // Otherwise close
-      setReactOpenFor(null);
-      setMoreOpenFor(null);
-    }
-
-    document.addEventListener("mousedown", onDocMouseDown);
-    return () => document.removeEventListener("mousedown", onDocMouseDown);
-  }, [reactOpenFor, moreOpenFor]);
-
-  useEffect(() => {
-    function onDocMouseDown(e) {
-      if (!showMuteMenu) return;
-      const menuEl = e.target.closest(".chat-mute-menu");
-      const toggleBtn = e.target.closest('[data-mute-toggle="true"]');
-      if (menuEl || toggleBtn) return;
-      setShowMuteMenu(false);
-    }
-    document.addEventListener("mousedown", onDocMouseDown);
-    return () => document.removeEventListener("mousedown", onDocMouseDown);
-  }, [showMuteMenu]);
+    if (!accessToken || !activeRoomId) return;
+    let active = true;
+    socket.emit("chat:join", { chatId: activeRoomId });
+    messageLoadQueue.current = messageLoadQueue.current.then(async () => {
+      if (!active) return;
+      try {
+        await loadRouteMessages(activeRoomId);
+        if (active) setMessageLoad({ key: location.key, error: "" });
+      } catch (error) {
+        if (active) setMessageLoad({ key: location.key, error: error.message || "Unable to load this conversation." });
+      }
+    });
+    return () => { active = false; };
+  }, [accessToken, activeRoomId, location.key]);
 
   const loadMessageRequests = useCallback(async () => {
     if (!accessToken) {
@@ -1741,9 +1096,18 @@ export default function ChatsPanel() {
     }
   }, [accessToken]);
 
+  const loadRouteData = useEffectEvent(async () => {
+    await Promise.all([loadChats(), loadMessageRequests()]);
+  });
   useEffect(() => {
-    loadMessageRequests();
-  }, [loadMessageRequests]);
+    if (!accessToken) return;
+    let active = true;
+    loadRouteData().then(
+      () => { if (active) setRouteLoad({ key: location.key, error: "" }); },
+      (error) => { if (active) setRouteLoad({ key: location.key, error: error.message }); }
+    );
+    return () => { active = false; };
+  }, [accessToken, location.key]);
 
   useEffect(() => {
     if (!accessToken) return undefined;
@@ -2053,60 +1417,28 @@ export default function ChatsPanel() {
     }
   }
 
-  function handleToggleAddMembers() {
-    setShowAddMembers((v) => !v);
-  }
-
-  async function handleToggleBlock() {
-    if (!directPeerId) return;
-    setBlockModalOpen(true);
-  }
-
-  async function confirmToggleBlock() {
-    if (!directPeerId || blockBusy) return;
-    const nextAction = blockedByMe ? "unblock" : "block";
-    setErr("");
-    try {
-      setBlockBusy(true);
-      if (nextAction === "block") {
-        await friendsApi.block(accessToken, directPeerId);
-      } else {
-        await friendsApi.unblock(accessToken, directPeerId);
-      }
-      await loadChats();
-      setBlockModalOpen(false);
-    } catch (e) {
-      setErr(e.message);
-    } finally {
-      setBlockBusy(false);
-    }
-  }
-
-  async function handleLeaveGroup() {
-    setLeaveGroupModalOpen(true);
-  }
-
-  async function confirmLeaveGroup() {
-    const didLeave = await leaveGroup();
-    setLeaveGroupModalOpen(false);
-    if (didLeave) setMessages([]);
-  }
-
   async function handleDeleteChat(chat) {
+    setErr("");
     setDeleteChatTarget(chat || null);
   }
 
   async function confirmDeleteChat() {
     if (!deleteChatTarget || deleteChatBusy) return;
     setDeleteChatBusy(true);
-    const cleared = await deleteChat(deleteChatTarget);
-    if (cleared) setMessages([]);
-    setDeleteChatTarget(null);
-    setDeleteChatBusy(false);
+    setErr("");
+    try {
+      const cleared = await deleteChat(deleteChatTarget);
+      if (cleared) setMessages([]);
+      setDeleteChatTarget(null);
+    } catch (error) {
+      setErr(error.message);
+    } finally {
+      setDeleteChatBusy(false);
+    }
   }
 
   function handleComposerBlur() {
-    setTimeout(() => setShowMentions(false), 100);
+    setShowMentions(false);
   }
 
   const typingEnabled =
@@ -2179,6 +1511,10 @@ export default function ChatsPanel() {
       typingActiveRef.current = false;
     }
     prevChatIdRef.current = selectedChatId;
+    return () => {
+      clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = null;
+    };
   }, [selectedChatId]);
 
   function handleCloseReplyPreview() {
@@ -2187,27 +1523,31 @@ export default function ChatsPanel() {
     setMoreOpenFor(null);
   }
 
-  function handleTextChange(value) {
-    onChangeText(value);
+  function handleTextChange(value, cursor) {
+    onChangeText(value, cursor);
     handleTypingInput(value);
   }
 
   async function handleSend(e) {
-    await send(e);
+    const failure = await send(e);
+    if (prevChatIdRef.current !== selectedChatId) return failure;
     if (typingTimeoutRef.current) {
       clearTimeout(typingTimeoutRef.current);
       typingTimeoutRef.current = null;
     }
     emitTypingStop();
+    return failure;
   }
 
   async function handleSendQuick(value) {
-    await sendQuick(value);
+    const failure = await sendQuick(value);
+    if (prevChatIdRef.current !== selectedChatId) return failure;
     if (typingTimeoutRef.current) {
       clearTimeout(typingTimeoutRef.current);
       typingTimeoutRef.current = null;
     }
     emitTypingStop();
+    return failure;
   }
 
   function resolveAvatarUrl(rawUrl) {
@@ -2244,9 +1584,38 @@ export default function ChatsPanel() {
   }
 
   // View models
-  const visibleMessages = messages.filter(
-    (m) => !hiddenMessageIds.has(String(m.id || m._id))
-  );
+  const visibleMessageIds = new Set(visibleMessages.map((message) => String(message.id || message._id)));
+  function loadEarlierHistory() {
+    if (messageLoad?.key !== location.key || !hasMore || isLoadingOlder) return;
+    setHistoryError(null);
+    loadOlder().catch((error) => setHistoryError({ scope: location.key, message: error.message || "Unable to load older messages." }));
+  }
+
+  const timeline = useMessageTimeline({
+    scope: location.key,
+    messages: visibleMessages,
+    active: showChatRoomColumn && Boolean(displayedChatId),
+    onBottomChange: setIsAtBottom,
+    onReachTop: loadEarlierHistory,
+  });
+  function jumpFromFind(messageId) {
+    setShowFindMessage(false);
+    if (timeline.viewportRef.current) {
+      timeline.jumpToMessage(messageId);
+      return;
+    }
+    pendingFindJump.current = { id: messageId, scope: location.key };
+    closeSettingsView();
+  }
+
+  const applyFindJump = useEffectEvent((id) => timeline.jumpToMessage(id));
+  useEffect(() => {
+    const jump = pendingFindJump.current;
+    if (!jump || !showChatRoomColumn || messageLoad?.key !== location.key) return;
+    pendingFindJump.current = null;
+    if (jump.scope === location.key) applyFindJump(jump.id);
+  }, [location.key, messageLoad?.key, showChatRoomColumn]);
+
   const readReceiptsEnabled =
     !isRequestLockedThread &&
     selectedChat?.messagingCaps?.readReceipts !== false &&
@@ -2260,13 +1629,6 @@ export default function ChatsPanel() {
     isActive: Boolean(selectedChatId),
     enabled: readReceiptsEnabled,
   });
-  const {
-    findQuery,
-    setFindQuery,
-    findResults,
-    highlightMatches,
-    jumpToMessage,
-  } = useFindInChat({ visibleMessages });
 
   const seenReadersByMessage = useMemo(
     () =>
@@ -2277,200 +1639,28 @@ export default function ChatsPanel() {
       }),
     [readMapForChat, user?.id, visibleMessages]
   );
-  const reactionModalView = reactionModal ? (() => {
-    const message = visibleMessages.find(
-      (m) => String(m.id || m._id) === String(reactionModal.messageId)
-    );
-    if (!message) return null;
-    const allReactions = message.reactions || [];
-    const emojiCounts = allReactions.reduce((acc, r) => {
-      const key = r.emoji || "";
-      if (!key) return acc;
-      acc[key] = (acc[key] || 0) + 1;
-      return acc;
-    }, {});
-    const emojiKeys = Object.keys(emojiCounts);
-    const selectedEmoji = reactionModal.emoji;
-    const filteredReactions =
-      selectedEmoji === "all"
-        ? allReactions
-        : allReactions.filter((r) => r.emoji === selectedEmoji);
-
-    return (
-      <div className="chat-modal-overlay">
-        <div className="chat-modal">
-          <div className="chat-modal-header">
-            <div className="fw-semibold">Message reactions</div>
-            <button
-              type="button"
-              className="chat-modal-close"
-              onClick={() => setReactionModal(null)}
-            >
-              x
-            </button>
-          </div>
-          <div className="chat-reactions-tabs">
-            <button
-              type="button"
-              className={`chat-reactions-tab ${
-                selectedEmoji === "all" ? "is-active" : ""
-              }`}
-              onClick={() =>
-                setReactionModal((prev) =>
-                  prev ? { ...prev, emoji: "all" } : prev
-                )
-              }
-            >
-              All
-            </button>
-            {emojiKeys.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                className={`chat-reactions-tab ${
-                  selectedEmoji === emoji ? "is-active" : ""
-                }`}
-                onClick={() =>
-                  setReactionModal((prev) =>
-                    prev ? { ...prev, emoji } : prev
-                  )
-                }
-              >
-                {emoji} {emojiCounts[emoji]}
-              </button>
-            ))}
-          </div>
-          <div className="chat-reactions-list">
-            {filteredReactions.length === 0 ? (
-              <div className="text-muted small">No reactions yet.</div>
-            ) : (
-              filteredReactions.map((r, idx) => {
-                const member = memberDirectory.get(String(r.userId)) || null;
-                const name = member?.username || "Unknown";
-                const avatarUrl = resolveAvatarUrl(member?.avatarUrl || "");
-                return (
-                  <div
-                    key={`${r.userId}-${r.emoji}-${idx}`}
-                    className="chat-reactions-row"
-                  >
-                    {avatarUrl ? (
-                      <img
-                        src={avatarUrl}
-                        alt={name}
-                        className="chat-reactions-avatar"
-                      />
-                    ) : (
-                      <div className="chat-reactions-avatar chat-reactions-avatar-fallback">
-                        {String(name).charAt(0).toUpperCase()}
-                      </div>
-                    )}
-                    <div className="chat-reactions-name">{name}</div>
-                    <div className="chat-reactions-emoji">{r.emoji}</div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
+  const reactionMessage = reactionModal && visibleMessages.find((message) => String(message.id || message._id) === String(reactionModal.messageId));
+  const reactionModalView = reactionMessage && (
+    <ReactionDetails
+      reactions={reactionMessage.reactions || []}
+      memberDirectory={memberDirectory}
+      resolveAvatarUrl={resolveAvatarUrl}
+      onClose={() => setReactionModal(null)}
+    />
+  );
+  const unsendModalView = unsendModal && (
+    <TimelineDialog title="Unsend message" onClose={() => setUnsendModal(null)}>
+      <p className="mb-0 text-break">
+        Are you sure you want to unsend the message: <strong>{unsendModal.preview}</strong>?
+      </p>
+      <div className="d-flex flex-wrap justify-content-end gap-2">
+        <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary" onClick={() => setUnsendModal(null)}>Cancel</button>
+        <button type="button" className="btn btn-sm btn-danger" onClick={confirmUnsendMessage}>Unsend</button>
       </div>
-    );
-  })() : null;
-  const unsendModalView = unsendModal ? (
-    <div
-      className="chat-modal-overlay"
-      onClick={() => setUnsendModal(null)}
-    >
-      <div className="chat-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="chat-modal-header">
-          <div className="fw-semibold">Unsend message</div>
-          <button
-            type="button"
-            className="chat-modal-close"
-            onClick={() => setUnsendModal(null)}
-          >
-            x
-          </button>
-        </div>
-        <div className="mb-3">
-          Are you sure you want to unsend the message:{" "}
-          <span className="fw-semibold">{unsendModal.preview}</span>?
-        </div>
-        <div className="d-flex justify-content-end gap-2">
-          <button
-            type="button"
-            className="btn btn-sm btn-outline-secondary"
-            onClick={() => setUnsendModal(null)}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-danger"
-            onClick={confirmUnsendMessage}
-          >
-            Unsend
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
-  const leaveGroupModalView = leaveGroupModalOpen ? (
-    <div
-      className="chat-modal-overlay"
-      onClick={() => setLeaveGroupModalOpen(false)}
-    >
-      <div className="chat-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="chat-modal-header">
-          <div className="fw-semibold">Leave chat</div>
-          <button
-            type="button"
-            className="chat-modal-close"
-            onClick={() => setLeaveGroupModalOpen(false)}
-          >
-            x
-          </button>
-        </div>
-        <div className="mb-3">Are you sure you want to leave?</div>
-        <div className="d-flex justify-content-end gap-2">
-          <button
-            type="button"
-            className="btn btn-sm btn-outline-secondary"
-            onClick={() => setLeaveGroupModalOpen(false)}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-danger"
-            onClick={confirmLeaveGroup}
-          >
-            Leave
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
-
+    </TimelineDialog>
+  );
   function renderSeenAvatar(member, size, title) {
-    const avatarUrl = resolveAvatarUrl(member?.avatarUrl || "");
-    if (avatarUrl) {
-      return (
-        <img
-          src={avatarUrl}
-          alt={title}
-          width={size}
-          height={size}
-          className="msg-seen-avatar"
-          title={title}
-        />
-      );
-    }
-    const initial = String(member?.username || "?").charAt(0).toUpperCase();
-    return (
-      <div className="msg-seen-avatar msg-seen-fallback" title={title}>
-        {initial}
-      </div>
-    );
+    return <MessageAvatar src={resolveAvatarUrl(member?.avatarUrl || "")} name={member?.username} size={size} label={title} />;
   }
   const requestPeer = selectedIncomingRequest?.fromUser || null;
   const requestPeerName = String(requestPeer?.username || "").trim();
@@ -2501,102 +1691,6 @@ export default function ChatsPanel() {
       : `${API_BASE}${selectedChat.avatarUrl}`
     : "";
 
-  const blockModalView = blockModalOpen ? (
-    <div
-      className="chat-mono-overlay"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !blockBusy) setBlockModalOpen(false);
-      }}
-    >
-      <div className="chat-mono-modal" role="dialog" aria-modal="true">
-        <div className="chat-mono-header">
-          <div className="chat-mono-title">
-            {blockedByMe ? "Unblock user" : "Block user"}
-          </div>
-          <button
-            type="button"
-            className="chat-mono-close"
-            onClick={() => setBlockModalOpen(false)}
-            disabled={blockBusy}
-            aria-label="Close"
-          >
-            x
-          </button>
-        </div>
-        <div className="chat-mono-body">
-          {blockedByMe
-            ? `Unblock ${directPeerName || "this user"} so they can message you again?`
-            : `Block ${directPeerName || "this user"} so they cannot message you?`}
-        </div>
-        <div className="chat-mono-actions">
-          <button
-            type="button"
-            className="chat-mono-btn chat-mono-btn-ghost"
-            onClick={() => setBlockModalOpen(false)}
-            disabled={blockBusy}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="chat-mono-btn chat-mono-btn-solid"
-            onClick={confirmToggleBlock}
-            disabled={blockBusy}
-          >
-            {blockBusy ? "Working..." : blockedByMe ? "Unblock" : "Block"}
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
-
-  const deleteChatModalView = deleteChatTarget ? (
-    <div
-      className="chat-mono-overlay"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !deleteChatBusy) {
-          setDeleteChatTarget(null);
-        }
-      }}
-    >
-      <div className="chat-mono-modal" role="dialog" aria-modal="true">
-        <div className="chat-mono-header">
-          <div className="chat-mono-title">Delete chat</div>
-          <button
-            type="button"
-            className="chat-mono-close"
-            onClick={() => setDeleteChatTarget(null)}
-            disabled={deleteChatBusy}
-            aria-label="Close"
-          >
-            x
-          </button>
-        </div>
-        <div className="chat-mono-body">
-          Delete this chat from your sidebar? This only removes it for you.
-        </div>
-        <div className="chat-mono-actions">
-          <button
-            type="button"
-            className="chat-mono-btn chat-mono-btn-ghost"
-            onClick={() => setDeleteChatTarget(null)}
-            disabled={deleteChatBusy}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="chat-mono-btn chat-mono-btn-solid"
-            onClick={confirmDeleteChat}
-            disabled={deleteChatBusy}
-          >
-            {deleteChatBusy ? "Deleting..." : "Delete"}
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
-
   const typingUsers = useMemo(() => {
     const chatTyping = typingByChat[String(selectedChatId)] || {};
     return Object.values(chatTyping)
@@ -2615,7 +1709,7 @@ export default function ChatsPanel() {
     return "";
   };
   const showDirectChatEmptyState = Boolean(
-    selectedChat && isDirectChat && messages.length === 0
+    selectedChat && isDirectChat && visibleMessages.length === 0
   );
   const emptyIntroDisplayName =
     emptyDirectPeerProfile?.displayName || directPeerName || "User";
@@ -2897,12 +1991,10 @@ export default function ChatsPanel() {
 
     const reactions = hasReactions && reactionsSummary.length > 0 && (
       <MessageReactions
-        isMine={isMine}
         reactionsSummary={reactionsSummary}
         onOpenReactions={() =>
           setReactionModal({
             messageId,
-            emoji: "all",
           })
         }
       />
@@ -2914,47 +2006,57 @@ export default function ChatsPanel() {
         ? readersForMessage.filter((r) => memberDirectory.has(String(r.userId)))
         : readersForMessage;
       if (eligibleReaders.length > 0) {
-        const members = eligibleReaders.map((r) => {
+        const readerEntries = eligibleReaders.map((r) => {
           const member = memberDirectory.get(String(r.userId));
-          return (
-            member || {
+          return {
+            member:
+              member || {
               id: r.userId,
               username: "User",
               avatarUrl: "",
-            }
-          );
+            },
+            readAt: r.readAt || null,
+          };
         });
-        const visibleMembers = members.slice(0, 6);
-        const remaining = Math.max(0, members.length - visibleMembers.length);
-        const names = members.map((m) => m?.username || "Someone").join(", ");
-        if (visibleMembers.length === 1) {
-          const only = visibleMembers[0];
-          const seenTime = readersForMessage[0]?.readAt
-            ? new Date(readersForMessage[0].readAt).toLocaleTimeString([], {
+        const formatSeenTitle = (member, readAt) => {
+          const seenName =
+            String(getDisplayName(member, nicknamesMap) || member?.username || "Someone").trim() ||
+            "Someone";
+          const seenTime = readAt
+            ? new Date(readAt).toLocaleTimeString([], {
                 hour: "numeric",
                 minute: "2-digit",
               })
             : "";
-          const title = seenTime ? `Seen at ${seenTime}` : "Seen";
+          return seenTime ? `Seen by ${seenName} at ${seenTime}` : `Seen by ${seenName}`;
+        };
+        const visibleReaderEntries = readerEntries.slice(0, 6);
+        const remaining = Math.max(0, readerEntries.length - visibleReaderEntries.length);
+        const names = readerEntries
+          .map(({ member }) => getDisplayName(member, nicknamesMap) || member?.username || "Someone")
+          .join(", ");
+        if (visibleReaderEntries.length === 1) {
+          const onlyEntry = visibleReaderEntries[0];
+          const title = formatSeenTitle(onlyEntry.member, onlyEntry.readAt);
           seenIndicator = (
-            <div className="msg-seen-single">
-              {renderSeenAvatar(only, 16, title)}
+            <div className="d-inline-flex align-items-center gap-1">
+              {renderSeenAvatar(onlyEntry.member, 16, title)}
             </div>
           );
         } else {
           seenIndicator = (
-            <div className="msg-seen-stack" title={names ? `Seen by ${names}` : "Seen"}>
-              {visibleMembers.map((m) => (
-                <span key={m.id || m._id || m.username}>
+            <div className="d-inline-flex flex-wrap align-items-center gap-1" title={names ? `Seen by ${names}` : "Seen"}>
+              {visibleReaderEntries.map(({ member, readAt }) => (
+                <span key={member.id || member._id || member.username}>
                   {renderSeenAvatar(
-                    m,
+                    member,
                     14,
-                    m.username ? `Seen by ${m.username}` : "Seen"
+                    formatSeenTitle(member, readAt)
                   )}
                 </span>
               ))}
               {remaining > 0 && (
-                <div className="msg-seen-more">+{remaining}</div>
+                <div className="badge text-bg-secondary rounded-pill">+{remaining}</div>
               )}
             </div>
           );
@@ -2966,17 +2068,19 @@ export default function ChatsPanel() {
       const label = String(m.text || "")
         .trim();
       return (
-        <div key={messageId || idx} className="msg-system" id={messageId ? `msg-${messageId}` : undefined}>
-          <div className="msg-system-text">{label}</div>
-        </div>
+        <MessageEntry key={messageId || idx} id={messageId} highlighted={timeline.highlightedId === String(messageId)}>
+          <p className="text-center text-body-secondary small text-break my-2">{label}</p>
+        </MessageEntry>
       );
     }
 
     return (
-      <div key={messageId || idx} id={messageId ? `msg-${messageId}` : undefined}>
-        {showTimestamp && (
-          <div className="message-time-divider">{formatTimeLabel(currTime)}</div>
-        )}
+      <MessageEntry
+        key={messageId || idx}
+        id={messageId}
+        highlighted={timeline.highlightedId === String(messageId)}
+        timestamp={showTimestamp ? formatTimeLabel(currTime) : undefined}
+      >
       <MessageItem
         message={{
           ...m,
@@ -3006,9 +2110,7 @@ export default function ChatsPanel() {
           reactedEmojis={reactedEmojis}
           onEmojiPick={onEmojiPick}
           renderMessageText={renderMessageText}
-          replyIcon={replyIcon}
-          reactIcon={reactIcon}
-          moreIcon={moreIcon}
+          onReplyJump={visibleMessageIds.has(String(m.replyTo)) ? () => timeline.jumpToMessage(m.replyTo) : undefined}
         reactions={reactions}
         seenIndicator={seenIndicator}
         onImageClick={(msg) => {
@@ -3044,25 +2146,45 @@ export default function ChatsPanel() {
             : null
         }
       />
-    </div>
+    </MessageEntry>
   );
 });
 
   // Render
   return (
-    <div className="container-fluid chats-panel-layout">
-      <div className={`row g-3 chats-panel-row ${rowLayoutClass}`}>
-      {err && (
-        <div className="col-12">
+    <div className="container-fluid h-100 d-flex flex-column">
+      {deleteChatTarget && (
+        <DeleteChatDialog
+          error={err}
+          busy={deleteChatBusy}
+          onClose={() => setDeleteChatTarget(null)}
+          onConfirm={confirmDeleteChat}
+        />
+      )}
+      {reactionModalView}
+      {unsendModalView}
+      {mediaViewer?.url && (
+        <TimelineDialog title="Shared media" onClose={() => setMediaViewer(null)}>
+          {mediaViewer.type === "video" ? (
+            <video controls className="w-100 rounded-3" src={mediaViewer.url} />
+          ) : (
+            <img src={mediaViewer.url} alt="Shared media" className="img-fluid rounded-3" />
+          )}
+        </TimelineDialog>
+      )}
+      {panelError && !deleteChatTarget && (!showGroupForm || !showSidebarColumn) && (
+        <div className="flex-shrink-0">
           <ChatNotice tone="danger" role="alert">
-            {err}
+            {panelError}
           </ChatNotice>
         </div>
       )}
 
+      <div className="flex-grow-1 overflow-hidden">
+      <div className="row gx-2 h-100">
       {/* Left: chat list + search */}
       {showSidebarColumn && (
-      <div className="col-12 col-lg-3 chats-panel-col chats-panel-sidebar-col">
+      <div className={`${sidebarColClass} h-100`} ref={sidebarColumn}>
         <ChatsSidebar
           userId={user?.id}
           query={query}
@@ -3078,19 +2200,17 @@ export default function ChatsPanel() {
           friends={friends}
           groupMembers={groupMembers}
           onToggleGroupMember={toggleGroupMember}
+          groupError={err}
           chats={chats}
+          loadingChats={loadingChats}
           messageRequests={messageRequests}
-          selectedChatId={selectedChatId}
+          selectedChatId={routeChatId || location.state?.previousChatId}
           onSelectChat={handleSelectChat}
           onSelectRequest={handleSelectRequest}
           API_BASE={API_BASE}
-          muteIcon={muteIcon}
-          pinnedIcon={pinnedIcon}
-          moreIcon={moreIcon}
           onTogglePin={togglePin}
           muteOptions={MUTE_DURATION_OPTIONS}
           onSetMuteDuration={(chat, ms) => setChatMute(chat._id, ms)}
-          onClearMute={(chat) => setChatMute(chat._id, null)}
           onDeleteChat={handleDeleteChat}
           formatTime={formatRelativeTime}
         />
@@ -3099,12 +2219,27 @@ export default function ChatsPanel() {
 
       {/* Right: chat room */}
       {showChatRoomColumn && (
-      <div className={`col-12 ${chatRoomColClass} chats-panel-col chats-panel-main-col`}>
+      <div className={`${roomColClass} h-100`}>
         <ChatRoom
-          selectedChatId={selectedChatId}
-          onStickToBottomChange={setIsAtBottom}
+          selectedChatId={displayedChatId}
+          viewportRef={timeline.viewportRef}
+          onTimelineScroll={timeline.onScroll}
+          messagesLoading={messageLoad?.key !== location.key}
+          emptyContent={routeChatId ? (
+            <div className="p-2">
+              {isSingleColumn && (
+                <button type="button" className="btn border border-secondary text-body focus-ring focus-ring-secondary btn-sm mb-2" onClick={handleBackToSidebar}>
+                  Back to chats
+                </button>
+              )}
+              <p role="status" className="text-body-secondary mb-0">
+                {loadingChats ? "Loading conversation…" : routeLoad.error || messageLoadError || "This conversation is unavailable."}
+              </p>
+            </div>
+          ) : undefined}
           header={
             <ChatHeader
+              headingRef={roomHeading}
               username={user?.username}
               title={headerTitle}
               avatarUrl={
@@ -3136,7 +2271,6 @@ export default function ChatsPanel() {
               showSettingsToggle={Boolean(selectedChatId)}
               isSettingsVisible={showChatSettingsPanel}
               onToggleSettings={toggleSettingsView}
-              moreIcon={moreIcon}
               groupCallBanner={
                 GROUP_CALLS_ENABLED && isGroupChat && selectedOngoingGroupCall?.callId ? (
                   <GroupCallHeaderBanner
@@ -3151,56 +2285,30 @@ export default function ChatsPanel() {
           }
           topContent={
             <>
+              {isLoadingOlder && <p role="status" className="small text-body-secondary mb-1">Loading older messages…</p>}
+              {historyError?.scope === location.key && (
+                <p role="alert" className="small text-danger mb-1">
+                  {historyError.message} <button type="button" className="btn btn-sm btn-link" onClick={loadEarlierHistory}>Retry</button>
+                </p>
+              )}
               {callDebug && (
                 <ChatNotice tone="info">{callDebug}</ChatNotice>
               )}
               {blockedByMe ? (
-                <ChatNotice tone="warning" className="chat-blocked-banner">
+                <ChatNotice tone="warning" className="d-flex align-items-center gap-2">
                   You blocked this user.
                 </ChatNotice>
               ) : null}
             </>
           }
-          messageList={
-            showDirectChatEmptyState ? (
-              <div className="chat-empty-intro">
-                {emptyIntroAvatarUrl ? (
-                  <img
-                    src={emptyIntroAvatarUrl}
-                    alt={emptyIntroDisplayName}
-                    className="chat-empty-intro-avatar"
-                  />
-                ) : (
-                  <div className="chat-empty-intro-avatar chat-empty-intro-avatar-fallback">
-                    {String(emptyIntroUsername || emptyIntroDisplayName || "?")
-                      .charAt(0)
-                      .toUpperCase()}
-                  </div>
-                )}
-                <div className="chat-empty-intro-name">{emptyIntroDisplayName}</div>
-                <div className="chat-empty-intro-handle">
-                  @{emptyIntroUsername || "user"}
-                </div>
-                {canShowEmptyIntroLocation && (
-                  <div className="chat-empty-intro-meta">
-                    Lives in {emptyIntroProvince}
-                  </div>
-                )}
-                <div className="chat-empty-intro-meta">{emptyIntroMutualLabel}</div>
-              </div>
-            ) : (
-              <>
-                {isLoadingOlder && (
-                  <div className="chat-load-older-indicator">Loading older messages...</div>
-                )}
-                <MessageList items={messageItems} />
-              </>
-            )
-          }
-          messageCount={visibleMessages.length}
-          onReachTop={() => {
-            if (hasMore && !isLoadingOlder) loadOlder();
-          }}
+          messageList={showDirectChatEmptyState ? (
+            <EmptyTimeline avatar={emptyIntroAvatarUrl} name={emptyIntroDisplayName} handle={emptyIntroUsername}>
+              {canShowEmptyIntroLocation && <div className="small text-body-secondary">Lives in {emptyIntroProvince}</div>}
+              <div className="small text-body-secondary">{emptyIntroMutualLabel}</div>
+            </EmptyTimeline>
+          ) : messageItems.length ? (
+            <MessageList items={messageItems} />
+          ) : <p className="text-body-secondary text-center small py-3">No messages yet.</p>}
           replyPreview={
             <ReplyPreviewBar
               replyingTo={replyingTo}
@@ -3209,31 +2317,20 @@ export default function ChatsPanel() {
           }
           typingIndicator={
             typingEnabled && typingUsers.length > 0 ? (
-              <div className="chat-typing-indicator">
-                {(() => {
-                  const typer = typingUsers[0];
-                  const avatarUrl = resolveAvatarUrl(typer?.avatarUrl || "");
-                  const label = `${typer?.username || "Someone"} typing...`;
-                  return avatarUrl ? (
-                    <img src={avatarUrl} alt={label} className="chat-typing-avatar" />
-                  ) : (
-                    <div className="chat-typing-avatar chat-typing-fallback">
-                      {String(typer?.username || "?").charAt(0).toUpperCase()}
-                    </div>
-                  );
-                })()}
-                <span className="chat-typing-text">Typing...</span>
+              <div className="d-flex align-items-center gap-1 small text-body-secondary pb-1">
+                <MessageAvatar src={resolveAvatarUrl(typingUsers[0]?.avatarUrl || "")} name={typingUsers[0]?.username} size={16} />
+                <span>Typing...</span>
               </div>
             ) : null
           }
           composerTopContent={
             <>
               {isIncomingRequestThread ? (
-                <div className="chat-request-actions-bar chat-notice chat-notice--muted">
-                  <div className="chat-request-actions-label">
+                <div className="alert alert-secondary d-flex flex-wrap align-items-center justify-content-between gap-2 small text-break p-2 mb-1">
+                  <div className="text-break">
                     Message request from @{requestPeerName || "user"}
                   </div>
-                  <div className="chat-request-actions-buttons">
+                  <div className="d-flex gap-2">
                     <button
                       type="button"
                       className="btn btn-sm btn-dark"
@@ -3244,7 +2341,7 @@ export default function ChatsPanel() {
                     </button>
                     <button
                       type="button"
-                      className="btn btn-sm btn-outline-secondary"
+                      className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary"
                       onClick={handleDeclineMessageRequest}
                       disabled={requestActionBusy}
                     >
@@ -3254,18 +2351,18 @@ export default function ChatsPanel() {
                 </div>
               ) : null}
               {isPendingOutgoingRequest ? (
-                <ChatNotice tone="info" className="chat-request-status-banner">
+                <ChatNotice tone="info">
                   Message request sent. You can send more after it is accepted.
                 </ChatNotice>
               ) : null}
               {isDeclinedOutgoingRequest ? (
-                <ChatNotice tone="muted" className="chat-request-status-banner">
+                <ChatNotice tone="muted">
                   Your message request was declined.
                 </ChatNotice>
               ) : null}
               {blockedByOther ? (
-                <ChatNotice tone="danger" className="chat-blocked-banner">
-                  <span className="chat-blocked-icon" aria-hidden="true">
+                <ChatNotice tone="danger" className="d-flex align-items-center gap-2">
+                  <span className="d-inline-flex flex-shrink-0" aria-hidden="true">
                     <svg
                       viewBox="0 0 24 24"
                       width="16"
@@ -3279,7 +2376,7 @@ export default function ChatsPanel() {
                 </ChatNotice>
               ) : null}
               {isHistoryOnlyChat ? (
-                <ChatNotice tone="muted" className="chat-blocked-banner">
+                <ChatNotice tone="muted" className="d-flex align-items-center gap-2">
                   You were removed from this chat. You can read past messages only.
                 </ChatNotice>
               ) : null}
@@ -3287,26 +2384,21 @@ export default function ChatsPanel() {
           }
           composer={
             <MessageComposer
+              key={`${selectedChatId}:${composerDisabled}`}
               text={text}
               onChangeText={handleTextChange}
               onInputBlur={handleComposerBlurWithTyping}
               showMentions={showMentions}
               mentionCandidates={mentionCandidates}
               onInsertMention={insertMention}
-              showEmojiPicker={showEmojiPicker}
-              onToggleEmojiPicker={handleToggleEmojiPicker}
-              reactIcon={reactIcon}
-              imageIcon={imageIcon}
-              micIcon={micIcon}
-              sendIcon={sendIcon}
-              onInsertEmoji={insertEmoji}
+              onDismissMentions={() => setShowMentions(false)}
               API_BASE={API_BASE}
               onSend={handleSend}
               onSendQuick={handleSendQuick}
               onSendImage={sendImage}
               onSendVoice={sendVoice}
               defaultSendEmoji={defaultSendEmoji}
-              disabled={isBlocked || isRequestLockedThread || isHistoryOnlyChat}
+              disabled={composerDisabled}
             />
           }
         />
@@ -3314,19 +2406,19 @@ export default function ChatsPanel() {
       )}
 
       {showSettingsColumn && (
-      <div className="col-12 col-lg-3 chats-panel-col chats-panel-settings-col">
-        <div className="border rounded p-3 h-100 chat-settings-panel">
-          <div className="chat-settings-title-row">
+      <div className={`${settingsColClass} h-100`}>
+        <section aria-label="Chat settings" className="border rounded-3 p-2 h-100 overflow-y-auto bg-body">
+          <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
             <div className="fw-bold mb-0">Chat settings</div>
             {isCompactTwoColumn && Boolean(selectedChatId) && (
               <button
                 type="button"
-                className="chat-header-settings-btn chat-settings-toggle-btn"
+                className="btn border border-secondary text-body focus-ring focus-ring-secondary btn-sm px-2"
                 onClick={closeSettingsView}
                 aria-label="Back to chat"
                 title="Back to chat"
               >
-                <img src={moreIcon} alt="" aria-hidden="true" />
+                <span aria-hidden="true">←</span>
               </button>
             )}
           </div>
@@ -3343,19 +2435,19 @@ export default function ChatsPanel() {
           <FindMessageOverlay
             isOpen={showFindMessage}
             selectedChatId={selectedChatId}
-            onClose={() => setShowFindMessage(false)}
+            onClose={closeOverlay}
             findQuery={findQuery}
             onFindQueryChange={(e) => setFindQuery(e.target.value)}
             onClearQuery={() => setFindQuery("")}
             findResults={findResults}
-            jumpToMessage={jumpToMessage}
+            jumpToMessage={jumpFromFind}
             highlightMatches={highlightMatches}
             resolveAvatarUrl={resolveAvatarUrl}
           />
           <SharedOverlay
             panel={showSharedPanel}
             selectedChatId={selectedChatId}
-            onClose={() => setShowSharedPanel("")}
+            onClose={closeOverlay}
             openSharedPanel={openSharedPanel}
             attachmentsData={attachmentsData}
             sharedMediaGroups={sharedMediaGroups}
@@ -3363,111 +2455,48 @@ export default function ChatsPanel() {
             sharedLinkGroups={sharedLinkGroups}
             resolveAttachmentUrl={resolveSharedAttachmentUrl}
             formatFileSize={formatFileSize}
-            onMediaClick={(url) => {
+            onDownload={downloadFileMessage}
+            onMediaClick={(url, type) => {
               if (!url) return;
-              setMediaViewer({ type: "image", url });
+              setMediaViewer({ type, url });
             }}
           />
-          {selectedChatId && !isGroupChat && !isIncomingRequestThread && (
-            <div className="d-flex flex-column gap-0">
-              <div className="chat-settings-header">
-                <div className="chat-settings-avatar-wrap">
-                  {directPeerAvatar ? (
-                    <img
-                      src={directPeerAvatar}
-                      alt={`${directPeerName} avatar`}
-                      className="chat-settings-avatar"
-                    />
-                  ) : (
-                    <div className="chat-settings-avatar chat-settings-avatar-fallback">
-                      {String(directPeerUsername || directPeerName || "?")
-                        .trim()
-                        .charAt(0)
-                        .toUpperCase()}
-                    </div>
-                  )}
-                  {directPeerOnline && (
-                    <span className="chat-settings-online-dot" />
-                  )}
+          <div hidden={showFindMessage || Boolean(showSharedPanel)}>
+            {settingsError && !settingsDialogOpen && <ChatNotice tone="danger" role="alert">{settingsError}</ChatNotice>}
+            {selectedChatId && !isGroupChat && !isIncomingRequestThread && (
+              <div className="d-flex flex-column gap-2">
+                <div className="d-flex flex-column align-items-center gap-2 text-center">
+                  <MessageAvatar src={directPeerAvatar} name={directPeerUsername || directPeerName} size={64} />
+                  <h2 className="h5 mb-0 text-break">{directPeerName}</h2>
+                  {directPeerOnline && <span className="badge text-bg-secondary">Online</span>}
+                  {settingsActions}
                 </div>
-                <div className="chat-settings-name">{directPeerName}</div>
-                {settingsActions}
+                {settingsSections}
               </div>
-              {settingsSections}
-            </div>
-          )}
-          {selectedChatId && selectedChat && isGroupChat && groupSettings && (
-            <div className="d-flex flex-column gap-3 chat-settings-group-stack">
+            )}
+            {selectedChatId && isGroupChat && (groupSettings ? (
               <GroupSettingsPanel
                 groupSettings={groupSettings}
                 isGroupAdmin={isGroupAdmin}
-                groupAvatarUploading={groupAvatarUploading}
-                onUploadAvatar={(file) => {
-                  if (!file) return;
-                  setCropPhoto({
-                    file,
-                    url: URL.createObjectURL(file),
-                  });
-                }}
-                groupNameDraft={groupNameDraft}
-                onGroupNameDraftChange={(e) => setGroupNameDraft(e.target.value)}
-                onSaveGroupName={saveGroupName}
-                onRemoveMember={removeMember}
-                onApproveJoin={approveJoin}
-                onRejectJoin={rejectJoin}
-                API_BASE={API_BASE}
-                currentUserId={user?.id}
-                allowAddMembers={selectedChat?.type === "group"}
-                showAddMembers={showAddMembers}
-                onToggleAddMembers={handleToggleAddMembers}
-                onLeaveGroup={handleLeaveGroup}
+                groupAvatarUploading={settingsBusy}
+                onUploadAvatar={() => groupPhotoInputRef.current?.click()}
+                onLeaveGroup={() => setLeaveGroupModalOpen(true)}
+                canLeave={canLeave}
                 leaveLabel={isHangoutChat ? "Leave hangout" : "Leave group"}
-                editIcon={editIcon}
+                resolveAvatarUrl={resolveAvatarUrl}
                 headerActions={settingsActions}
-                showMembersSection={false}
-                accordionSections={
-                  <>
-                    {settingsSections}
-                  </>
-                }
+                accordionSections={settingsSections}
               />
-            </div>
-          )}
-          {nicknamesModal}
-      {groupNameModal}
-        {reactionModalView}
-        {unsendModalView}
-        {leaveGroupModalView}
-        {removeMemberModal}
-        {blockModalView}
-        {deleteChatModalView}
-      {cropPhotoModal}
-      {editEmojiModal}
-      {mediaViewer?.url && (
-        <div className="chat-media-viewer" onClick={() => setMediaViewer(null)}>
-          <button
-            type="button"
-            className="chat-media-viewer-close"
-            onClick={(e) => {
-              e.stopPropagation();
-              setMediaViewer(null);
-            }}
-          >
-            Ã—
-          </button>
-          <img
-            src={mediaViewer.url}
-            alt="Shared media"
-            className="chat-media-viewer-image"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
+            ) : groupError ? (
+              <ChatNotice tone="danger" role="alert">{groupError} <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary" onClick={retryGroup}>Retry</button></ChatNotice>
+            ) : <p role="status" className="small text-body-secondary">Loading group settings…</p>)}
+          </div>
+          {settingsDialogOpen && renderSettingsDialogs()}
+        </section>
+      </div>
       )}
-    </div>
-  </div>
-      )}
-  </div>
+      </div>
+      </div>
     </div>
   );
 }
-

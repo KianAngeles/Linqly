@@ -1,22 +1,23 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import mapboxgl from "mapbox-gl";
-import "mapbox-gl/dist/mapbox-gl.css";
 import dayjs from "dayjs";
 import { hangoutsApi } from "../api/hangouts.api";
 import { friendsApi } from "../../../api/friends.api";
 import { useAuth } from "../../../store/AuthContext";
 import { socket } from "../../../shared/realtime/socket.js";
 import { API_BASE } from "../../../shared/api/http.js";
-import pinIcon from "../../../assets/icons/pin.png";
+import { createLocationMarker, createPin } from "../components/mapMarkers";
+import { useDarkMode } from "../../../shared/ui/theme";
 import showIcon from "../../../assets/icons/map-icons/show.png";
 import hiddenIcon from "../../../assets/icons/map-icons/hidden.png";
-import removeAttendeeIcon from "../../../assets/icons/map-icons/remove.png";
-import "./HangoutsMap.css";
+import HangoutConfirmation from "../components/HangoutConfirmation";
+import NotificationAvatar from "../../notifications/components/NotificationAvatar";
 import MapActions from "../components/MapActions";
 import HangoutsLoadingEmpty from "../components/HangoutsLoadingEmpty";
 import HangoutDetailCard from "../components/HangoutDetailCard";
 import HangoutModal from "../components/HangoutModal";
+import HangoutSheet from "../components/HangoutSheet";
 import MapCanvas from "../components/MapCanvas";
 import HangoutsPanel from "../components/HangoutsPanel";
 import ControlsPanel from "../components/ControlsPanel";
@@ -30,10 +31,6 @@ const MAP_STYLE_LIGHT = "mapbox://styles/mapbox/streets-v12";
 const MAP_STYLE_DARK = "mapbox://styles/mapbox/dark-v11";
 const MAP_DESKTOP_BREAKPOINT = 1200;
 const MAP_MOBILE_BREAKPOINT = 768;
-const MOBILE_SHEET_COLLAPSED_HEIGHT = 72;
-const MOBILE_SHEET_MID_RATIO = 0.45;
-const MOBILE_SHEET_FULL_RATIO = 0.85;
-const MOBILE_SHEET_DRAG_THRESHOLD_PX = 8;
 const CLOSED_HANGOUT_STATUSES = new Set([
   "closed",
   "ended",
@@ -57,11 +54,6 @@ function formatDistance(meters) {
   return `${meters} m`;
 }
 
-function getInitial(value) {
-  if (!value) return "H";
-  return value.trim().charAt(0).toUpperCase();
-}
-
 function isHangoutClosed(hangout) {
   if (!hangout || typeof hangout !== "object") return true;
   const status = String(hangout.status || "").toLowerCase().trim();
@@ -79,88 +71,6 @@ function resolveAvatar(avatarUrl) {
   return `${API_BASE}${avatarUrl}`;
 }
 
-function colorFromId(id) {
-  const palette = [
-    "#20c997",
-    "#0d6efd",
-    "#fd7e14",
-    "#e83e8c",
-    "#6f42c1",
-    "#198754",
-    "#0dcaf0",
-    "#ffc107",
-    "#dc3545",
-  ];
-  const str = String(id || "");
-  let hash = 0;
-  for (let i = 0; i < str.length; i += 1) {
-    hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
-  }
-  return palette[hash % palette.length];
-}
-
-function createHangoutPin({
-  isDraft = false,
-  isActive = false,
-  isSwinging = false,
-  swingDelay = "0s",
-  motionPaused = false,
-  isPulsing = false,
-  pulseDelay = "0s",
-} = {}) {
-  const el = document.createElement("div");
-  const draftClass = isDraft ? " is-draft" : "";
-  const activeClass = isActive ? " is-active" : "";
-  const swingingClass = isSwinging ? " is-swinging" : "";
-  const pulsingClass = isPulsing ? " is-pulsing" : "";
-  const pausedClass = motionPaused ? " is-motion-paused" : "";
-  el.className = `hangout-pin-simple${draftClass}${activeClass}${swingingClass}${pulsingClass}${pausedClass}`;
-  el.style.setProperty("--swing-delay", swingDelay);
-  el.style.setProperty("--pulse-delay", pulseDelay);
-  if (isPulsing) {
-    const pulse = document.createElement("div");
-    pulse.className = "hangout-pin-pulse";
-    el.appendChild(pulse);
-  }
-  const img = document.createElement("img");
-  img.src = pinIcon;
-  img.alt = "Hangout";
-  el.appendChild(img);
-  return el;
-}
-
-function createFriendMarker(user) {
-  const el = document.createElement("div");
-  el.className = "friend-location-marker";
-  const avatar = resolveAvatar(user?.avatarUrl);
-  if (avatar) {
-    el.style.backgroundImage = `url(${avatar})`;
-  } else {
-    el.style.backgroundColor = colorFromId(user?.id);
-    el.textContent = getInitial(user?.username);
-  }
-  return el;
-}
-
-function applyNoteBubble(el, note) {
-  const existing = el.querySelector(".location-note-bubble");
-  const trimmed = note ? note.trim().slice(0, 16) : "";
-  if (!trimmed) {
-    if (existing) existing.remove();
-    return;
-  }
-  const bubble = existing || document.createElement("div");
-  bubble.className = "location-note-bubble";
-  bubble.textContent = trimmed;
-  if (!existing) el.appendChild(bubble);
-}
-
-function createSelfShareMarker(user, note) {
-  const el = createFriendMarker(user);
-  applyNoteBubble(el, note);
-  return el;
-}
-
 function sortSearchResults(features = []) {
   return [...features].sort((a, b) => {
     const aPoi = a.place_type?.includes("poi") ? 1 : 0;
@@ -169,28 +79,62 @@ function sortSearchResults(features = []) {
   });
 }
 
+function HangoutList({ items, emptyCopy, isLoading, selectedId, onSelect, getDistance }) {
+  if (isLoading || !items.length) {
+    return (
+      <div role="status" className="text-body-secondary small px-3 pb-3">
+        {isLoading ? "Loading hangouts..." : emptyCopy}
+      </div>
+    );
+  }
+
+  return (
+    <div className="list-group list-group-flush rounded-bottom-3">
+      {items.map((h) => {
+        const active = selectedId === h._id;
+        return (
+          <button
+            key={h._id}
+            type="button"
+            className={`list-group-item list-group-item-action d-flex gap-2 text-start py-3 ${active ? "bg-body-secondary border-start border-4 border-dark-subtle" : ""}`}
+            aria-current={active ? "true" : undefined}
+            onClick={() => onSelect(h)}
+          >
+            <NotificationAvatar
+              src={resolveAvatar(h.creator?.avatarUrl)}
+              name={h.creator?.username || h.title || "H"}
+            />
+            <span className="d-flex flex-column small text-body-secondary text-break">
+              <span className="fw-semibold text-body">{h.title || "Untitled"}</span>
+              <span>{h.creator?.username || "Unknown"}</span>
+              <span className="mt-1">{h.timeLabel || formatDateTime(h.startsAt)}</span>
+              <span>{getDistance(h)} · {h.attendeeCount || h.attendees?.length || 0} attending</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function HangoutsMap() {
   const nav = useNavigate();
   const { user, accessToken } = useAuth();
   const mapRef = useRef(null);
   const currentMapStyleRef = useRef("");
+  const detailRef = useRef(null);
   const mapContainerRef = useRef(null);
-  const markersRef = useRef([]);
-  const draftMarkerRef = useRef(null);
-  const sharedMarkersRef = useRef([]);
-  const selfMarkerRef = useRef(null);
-  const selfAvatarMarkerRef = useRef(null);
-  const friendMarkersRef = useRef([]);
 
   const [center, setCenter] = useState(FALLBACK_CENTER);
   const [mapReady, setMapReady] = useState(false);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [radiusMeters, setRadiusMeters] = useState(DEFAULT_RADIUS_METERS);
   const [zoom, setZoom] = useState(12);
-  const [isMapZooming, setIsMapZooming] = useState(false);
   const [feed, setFeed] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [selected, setSelected] = useState(null);
+  const isJoined =
+    selected?.attendees?.some((a) => String(a.id) === String(user?.id)) || false;
   const [isLoading, setIsLoading] = useState(false);
   const [isDetailLoading, setIsDetailLoading] = useState(false);
   const [draftPin, setDraftPin] = useState(null);
@@ -211,7 +155,8 @@ export default function HangoutsMap() {
   const [driveDistanceError, setDriveDistanceError] = useState("");
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeError, setRouteError] = useState("");
-  const [routeVisible, setRouteVisible] = useState(false);
+  const [route, setRoute] = useState(null);
+  const routeVisible = !!route && route.id === selected?._id;
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [showWithinList, setShowWithinList] = useState(true);
   const [showJoinedList, setShowJoinedList] = useState(true);
@@ -228,7 +173,6 @@ export default function HangoutsMap() {
   const [searchError, setSearchError] = useState("");
   const [searchCountry, setSearchCountry] = useState("ph");
   const searchRef = useRef(null);
-  const [formError, setFormError] = useState("");
   const [locating, setLocating] = useState(true);
   const [locationEnabled, setLocationEnabled] = useState(null);
   const [formState, setFormState] = useState(() => ({
@@ -250,48 +194,19 @@ export default function HangoutsMap() {
   const [removeAttendeeTarget, setRemoveAttendeeTarget] = useState(null);
   const [showHangoutClosedModal, setShowHangoutClosedModal] = useState(false);
   const joinedHangoutRoomRef = useRef(null);
-  const [mapTheme, setMapTheme] = useState(() =>
-    document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light"
-  );
+  const dark = useDarkMode();
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window === "undefined" ? MAP_DESKTOP_BREAKPOINT : window.innerWidth
   );
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
-  const [mobileSheetState, setMobileSheetState] = useState("collapsed");
-  const [mobileSheetDragHeight, setMobileSheetDragHeight] = useState(null);
-  const [isMobileSheetDragging, setIsMobileSheetDragging] = useState(false);
-  const leftDrawerRef = useRef(null);
-  const rightDrawerRef = useRef(null);
-  const mobileSheetRef = useRef(null);
-  const mobileControlsSheetRef = useRef(null);
-  const mobileSheetDragStateRef = useRef(null);
-  const mobileSheetDragMovedRef = useRef(false);
-  const suppressSheetHandleClickRef = useRef(false);
 
   const mapboxToken = useMemo(() => import.meta.env.VITE_MAPBOX_TOKEN || "", []);
-  const mapStyleUrl = mapTheme === "dark" ? MAP_STYLE_DARK : MAP_STYLE_LIGHT;
+  const mapStyleUrl = dark ? MAP_STYLE_DARK : MAP_STYLE_LIGHT;
   const isDesktopLayout = viewportWidth >= MAP_DESKTOP_BREAKPOINT;
   const isMobileLayout = viewportWidth < MAP_MOBILE_BREAKPOINT;
   const isTabletLayout = !isDesktopLayout && !isMobileLayout;
-  const pageLayoutClass = isDesktopLayout
-    ? "is-desktop"
-    : isTabletLayout
-      ? "is-tablet"
-      : "is-mobile";
-
-  useEffect(() => {
-    if (typeof MutationObserver === "undefined") return undefined;
-    const root = document.documentElement;
-    const observer = new MutationObserver(() => {
-      const nextTheme = root.getAttribute("data-theme") === "dark" ? "dark" : "light";
-      setMapTheme((prev) => (prev === nextTheme ? prev : nextTheme));
-    });
-    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => observer.disconnect();
-  }, []);
-
   useEffect(() => {
     const lang = navigator.language || "";
     const region = lang.split("-")[1];
@@ -312,22 +227,10 @@ export default function HangoutsMap() {
       setLeftDrawerOpen(false);
       setRightDrawerOpen(false);
       setMobileControlsOpen(false);
-      setMobileSheetState("collapsed");
-      setMobileSheetDragHeight(null);
-      setIsMobileSheetDragging(false);
-      mobileSheetDragStateRef.current = null;
-      mobileSheetDragMovedRef.current = false;
-      suppressSheetHandleClickRef.current = false;
       return;
     }
     if (isTabletLayout) {
       setMobileControlsOpen(false);
-      setMobileSheetState("collapsed");
-      setMobileSheetDragHeight(null);
-      setIsMobileSheetDragging(false);
-      mobileSheetDragStateRef.current = null;
-      mobileSheetDragMovedRef.current = false;
-      suppressSheetHandleClickRef.current = false;
       return;
     }
     setLeftDrawerOpen(false);
@@ -414,26 +317,32 @@ export default function HangoutsMap() {
     };
   }
 
+  // Read the latest view for initial creation. Subsequent changes update this map in place.
+  const initialView = useEffectEvent(() => ({ center, zoom, mapStyleUrl }));
+  const radiusData = useEffectEvent(() => buildRadiusCircle(center, radiusMeters));
+
   useEffect(() => {
     if (!mapReady) return;
     if (locationEnabled !== true) return;
     if (mapRef.current || !mapContainerRef.current) return;
     if (!mapboxToken) return;
 
+    const view = initialView();
     const map = new mapboxgl.Map({
       container: mapContainerRef.current,
-      style: mapStyleUrl,
-      center: [center.lng, center.lat],
-      zoom,
+      style: view.mapStyleUrl,
+      center: [view.center.lng, view.center.lat],
+      zoom: view.zoom,
     });
-    currentMapStyleRef.current = mapStyleUrl;
+    currentMapStyleRef.current = view.mapStyleUrl;
+    // Mapbox projects DOM markers beyond the visible edges during pan and zoom.
+    map.getCanvasContainer().classList.add("position-relative", "h-100", "overflow-hidden");
 
-    map.addControl(new mapboxgl.NavigationControl(), "bottom-right");
     map.on("style.load", () => {
       if (!map.getSource("hangout-radius")) {
         map.addSource("hangout-radius", {
           type: "geojson",
-          data: buildRadiusCircle(center, radiusMeters),
+          data: radiusData(),
         });
         map.addLayer({
           id: "hangout-radius-fill",
@@ -474,24 +383,23 @@ export default function HangoutsMap() {
       }
       setMapLoaded(true);
     });
-    map.on("zoomstart", () => setIsMapZooming(true));
-    map.on("zoomend", () => setIsMapZooming(false));
     map.on("click", (e) => {
-      const target = e.originalEvent?.target;
-      if (target && target.closest(".map-overlay")) return;
+      if (e.originalEvent?.target !== map.getCanvas()) return;
       setDraftPin({ lng: e.lngLat.lng, lat: e.lngLat.lat });
       setShowCreate(true);
-      setFormError("");
     });
     // No auto-refresh on pan/zoom to avoid extra feed refreshes.
 
     mapRef.current = map;
+    const observer = new ResizeObserver(() => map.resize());
+    observer.observe(map.getContainer());
     return () => {
+      observer.disconnect();
       setMapLoaded(false);
       mapRef.current = null;
       map.remove();
     };
-  }, [center.lat, center.lng, mapboxToken, mapReady, radiusMeters, zoom, locationEnabled, mapStyleUrl]);
+  }, [mapboxToken, mapReady, locationEnabled]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -499,7 +407,8 @@ export default function HangoutsMap() {
     if (currentMapStyleRef.current === mapStyleUrl) return;
     setMapLoaded(false);
     currentMapStyleRef.current = mapStyleUrl;
-    map.setStyle(mapStyleUrl);
+    // A diff-only switch can skip style.load and strand the route and marker effects.
+    map.setStyle(mapStyleUrl, { diff: false });
   }, [mapStyleUrl]);
 
   useEffect(() => {
@@ -512,54 +421,15 @@ export default function HangoutsMap() {
     mapRef.current.setZoom(zoom);
   }, [zoom]);
 
-  const onMapLayoutChange = useCallback(() => {
+  useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
-    const runResize = () => {
-      if (typeof map.resize === "function") {
-        map.resize();
-        return;
-      }
-      if (typeof map.invalidateSize === "function") {
-        map.invalidateSize();
-      }
-    };
-    requestAnimationFrame(() => {
-      runResize();
-      setTimeout(runResize, 0);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!mapReady || !mapRef.current) return;
-    const timer = setTimeout(onMapLayoutChange, 0);
-    return () => clearTimeout(timer);
-  }, [
-    mapReady,
-    onMapLayoutChange,
-    isDesktopLayout,
-    isTabletLayout,
-    isMobileLayout,
-    leftDrawerOpen,
-    rightDrawerOpen,
-    mobileControlsOpen,
-    mobileSheetState,
-  ]);
-
-  useEffect(() => {
-    const nodes = [
-      leftDrawerRef.current,
-      rightDrawerRef.current,
-      mobileSheetRef.current,
-      mobileControlsSheetRef.current,
-    ].filter(Boolean);
-    if (nodes.length === 0) return undefined;
-    const onTransitionEnd = () => onMapLayoutChange();
-    nodes.forEach((node) => node.addEventListener("transitionend", onTransitionEnd));
+    if (!map || !mapLoaded) return;
+    const controls = new mapboxgl.NavigationControl();
+    map.addControl(controls, isDesktopLayout ? "bottom-left" : "top-right");
     return () => {
-      nodes.forEach((node) => node.removeEventListener("transitionend", onTransitionEnd));
+      if (mapRef.current === map) map.removeControl(controls);
     };
-  }, [onMapLayoutChange, isTabletLayout, isMobileLayout, leftDrawerOpen, rightDrawerOpen, mobileControlsOpen]);
+  }, [mapLoaded, isDesktopLayout]);
 
   const requestLocation = useCallback(() => {
     if (!navigator.geolocation) {
@@ -591,10 +461,12 @@ export default function HangoutsMap() {
   useEffect(() => {
     if (!navigator.permissions?.query) return undefined;
     let active = true;
+    let permission;
     navigator.permissions
       .query({ name: "geolocation" })
       .then((status) => {
         if (!active) return;
+        permission = status;
         status.onchange = () => {
           if (status.state === "granted") {
             requestLocation();
@@ -604,10 +476,35 @@ export default function HangoutsMap() {
       .catch(() => {});
     return () => {
       active = false;
+      if (permission) permission.onchange = null;
     };
   }, [requestLocation]);
 
-  async function loadFeed(lng, lat) {
+  const loadDetails = useCallback(async (hangoutId) => {
+    if (!accessToken || !hangoutId) return;
+    setIsDetailLoading(true);
+    try {
+      const data = await hangoutsApi.get(accessToken, hangoutId);
+      const hangout = data?.hangout || null;
+      if (isHangoutClosed(hangout)) {
+        setSelected(null);
+        if (hangoutIdParam && String(hangoutIdParam) === String(hangoutId)) {
+          setShowHangoutClosedModal(true);
+        }
+      } else {
+        setSelected(hangout);
+      }
+    } catch {
+      setSelected(null);
+      if (hangoutIdParam && String(hangoutIdParam) === String(hangoutId)) {
+        setShowHangoutClosedModal(true);
+      }
+    } finally {
+      setIsDetailLoading(false);
+    }
+  }, [accessToken, hangoutIdParam]);
+
+  const loadFeed = useCallback(async (lng, lat) => {
     if (!accessToken) return;
     setIsLoading(true);
     try {
@@ -622,12 +519,12 @@ export default function HangoutsMap() {
     } finally {
       setIsLoading(false);
     }
-  }
+  }, [accessToken, radiusMeters]);
 
   useEffect(() => {
     if (!accessToken) return;
     loadFeed(center.lng, center.lat);
-  }, [accessToken, center.lat, center.lng, radiusMeters]);
+  }, [accessToken, center.lat, center.lng, loadFeed]);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -643,7 +540,7 @@ export default function HangoutsMap() {
       socket.off("hangout:new", onNew);
       socket.off("hangout:update", onNew);
     };
-  }, [accessToken, center.lat, center.lng]);
+  }, [accessToken, center.lat, center.lng, loadFeed, loadDetails]);
 
   useEffect(() => {
     if (!accessToken) {
@@ -699,120 +596,84 @@ export default function HangoutsMap() {
 
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
-    markersRef.current.forEach((m) => m.remove());
-    markersRef.current = [];
     if (showCreate && draftPin) return;
+    const markers = [];
+    const visibility = new IntersectionObserver((entries) => {
+      for (const entry of entries) entry.target.inert = !entry.isIntersecting;
+    }, { root: mapRef.current.getContainer() });
 
     for (const h of feed) {
       const coords = h.location?.coordinates;
       if (!coords || coords.length < 2) continue;
-      const coordsForRadius = h.location?.coordinates;
-      const distance =
-        coordsForRadius && coordsForRadius.length === 2
-          ? distanceKm(center, { lng: coordsForRadius[0], lat: coordsForRadius[1] })
-          : null;
-      const isInRadius =
-        typeof distance === "number" && distance <= radiusMeters / 1000;
       const isActive = selectedId === h._id;
-      const swingDelay = `${(markersRef.current.length % 5) * 0.4}s`;
-      const pulseDelay = `${(markersRef.current.length % 6) * 0.35}s`;
-      const markerEl = createHangoutPin({
-        isActive,
-        isSwinging: isInRadius && !isActive,
-        swingDelay,
-        isPulsing: isInRadius && !isActive,
-        pulseDelay,
-        motionPaused: isMapZooming,
+      const markerEl = createPin({ title: h.title, active: isActive });
+      const marker = new mapboxgl.Marker({
+        element: markerEl,
+        anchor: "bottom",
+        offset: HANGOUT_PIN_OFFSET,
+      })
+        .setLngLat(coords)
+        .addTo(mapRef.current);
+      marker.getElement().addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (selectedId === h._id && isDetailOpen) {
+          closeHangoutDetails();
+          return;
+        }
+        openHangoutDetails(h);
       });
-    const marker = new mapboxgl.Marker({
-      element: markerEl,
-      anchor: "bottom",
-      offset: HANGOUT_PIN_OFFSET,
-    })
-      .setLngLat(coords)
-      .addTo(mapRef.current);
-    marker.getElement().addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (selectedId === h._id && isDetailOpen) {
-        closeHangoutDetails();
-        return;
-      }
-      openHangoutDetails(h);
-    });
-    markersRef.current.push(marker);
+      visibility.observe(markerEl);
+      markers.push(marker);
     }
+    return () => {
+      visibility.disconnect();
+      markers.forEach((marker) => marker.remove());
+    };
   }, [
     feed,
     mapLoaded,
     selectedId,
-    center,
-    radiusMeters,
-    isMapZooming,
+    isDetailOpen,
     showCreate,
     draftPin,
   ]);
 
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
-    if (!draftPin) {
-      if (draftMarkerRef.current) {
-        draftMarkerRef.current.remove();
-        draftMarkerRef.current = null;
-      }
-      return;
-    }
-
-    const marker =
-      draftMarkerRef.current ||
-      new mapboxgl.Marker({
-        element: createHangoutPin({ isDraft: true }),
-        anchor: "bottom",
-        offset: HANGOUT_PIN_OFFSET,
-      });
-    marker.setLngLat([draftPin.lng, draftPin.lat]).addTo(mapRef.current);
-    draftMarkerRef.current = marker;
-  }, [draftPin, mapLoaded, isMapZooming]);
+    if (!draftPin) return;
+    const marker = new mapboxgl.Marker({
+      element: createPin({ draft: true }),
+      anchor: "bottom",
+      offset: HANGOUT_PIN_OFFSET,
+    })
+      .setLngLat([draftPin.lng, draftPin.lat])
+      .addTo(mapRef.current);
+    return () => marker.remove();
+  }, [draftPin, mapLoaded]);
 
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
-    sharedMarkersRef.current.forEach((m) => m.remove());
-    sharedMarkersRef.current = [];
+    if (!isJoined || !isDetailOpen) return;
+    const markers = [];
 
     const shared = selected?.sharedLocations || [];
     for (const entry of shared) {
       const coords = entry.location?.coordinates;
       if (!coords || coords.length < 2) continue;
-      const avatar = resolveAvatar(entry.user?.avatarUrl);
-      const color = colorFromId(entry.user?.id);
-      const el = document.createElement("div");
-      el.className = "shared-location-marker";
-      el.style.color = color;
-      if (entry.note) {
-        const bubble = document.createElement("div");
-        bubble.className = "shared-location-note";
-        bubble.textContent = entry.note.slice(0, 20);
-        el.appendChild(bubble);
-      }
-      const core = document.createElement("div");
-      if (avatar) {
-        core.className = "shared-location-avatar";
-        core.style.backgroundImage = `url(${avatar})`;
-      } else {
-        core.className = "shared-location-dot";
-        core.style.backgroundColor = color;
-      }
-      el.appendChild(core);
+      const el = createLocationMarker(
+        entry.user, resolveAvatar(entry.user?.avatarUrl), entry.note?.slice(0, 20)
+      );
       const marker = new mapboxgl.Marker({ element: el })
         .setLngLat(coords)
         .addTo(mapRef.current);
-      sharedMarkersRef.current.push(marker);
+      markers.push(marker);
     }
-  }, [selected?.sharedLocations, mapLoaded]);
+    return () => markers.forEach((marker) => marker.remove());
+  }, [selected?.sharedLocations, mapLoaded, isJoined, isDetailOpen]);
 
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
-    friendMarkersRef.current.forEach((m) => m.remove());
-    friendMarkersRef.current = [];
+    const markers = [];
 
     for (const entry of Object.values(friendLocations)) {
       if (entry?.user?.id && user?.id && String(entry.user.id) === String(user.id)) {
@@ -821,55 +682,34 @@ export default function HangoutsMap() {
       const coords = entry?.location;
       if (!coords || typeof coords.lng !== "number" || typeof coords.lat !== "number")
         continue;
-      const el = createFriendMarker(entry.user);
-      applyNoteBubble(el, entry.note);
+      const el = createLocationMarker(
+        entry.user, resolveAvatar(entry.user?.avatarUrl), entry.note?.trim().slice(0, 16)
+      );
       const marker = new mapboxgl.Marker({
         element: el,
         anchor: "bottom",
       })
         .setLngLat([coords.lng, coords.lat])
         .addTo(mapRef.current);
-      friendMarkersRef.current.push(marker);
+      markers.push(marker);
     }
-  }, [friendLocations, mapLoaded]);
+    return () => markers.forEach((marker) => marker.remove());
+  }, [friendLocations, mapLoaded, user?.id]);
 
   useEffect(() => {
     if (!mapRef.current || !mapLoaded || !userLocation) return;
 
-    if (shareAllEnabled) {
-      if (selfMarkerRef.current) {
-        selfMarkerRef.current.remove();
-        selfMarkerRef.current = null;
-      }
-      if (selfAvatarMarkerRef.current) {
-        selfAvatarMarkerRef.current.setLngLat([userLocation.lng, userLocation.lat]);
-        applyNoteBubble(selfAvatarMarkerRef.current.getElement(), shareAllNote);
-        return;
-      }
-      const marker = new mapboxgl.Marker({
-        element: createSelfShareMarker(user, shareAllNote),
-        anchor: "bottom",
-      })
-        .setLngLat([userLocation.lng, userLocation.lat])
-        .addTo(mapRef.current);
-      selfAvatarMarkerRef.current = marker;
-      return;
+    const el = shareAllEnabled
+      ? createLocationMarker(user, resolveAvatar(user?.avatarUrl), shareAllNote.trim().slice(0, 16))
+      : document.createElement("div");
+    if (!shareAllEnabled) {
+      el.className = "rounded-circle bg-dark border border-white border-2 p-2 shadow";
+      el.title = "Your location";
     }
-
-    if (selfAvatarMarkerRef.current) {
-      selfAvatarMarkerRef.current.remove();
-      selfAvatarMarkerRef.current = null;
-    }
-    if (selfMarkerRef.current) {
-      selfMarkerRef.current.setLngLat([userLocation.lng, userLocation.lat]);
-      return;
-    }
-    const el = document.createElement("div");
-    el.className = "self-location-dot";
-    const marker = new mapboxgl.Marker({ element: el })
+    const marker = new mapboxgl.Marker({ element: el, anchor: shareAllEnabled ? "bottom" : "center" })
       .setLngLat([userLocation.lng, userLocation.lat])
       .addTo(mapRef.current);
-    selfMarkerRef.current = marker;
+    return () => marker.remove();
   }, [userLocation, mapLoaded, shareAllEnabled, user, shareAllNote]);
 
   useEffect(() => {
@@ -877,39 +717,18 @@ export default function HangoutsMap() {
     const source = mapRef.current.getSource("hangout-radius");
     if (!source) return;
     source.setData(buildRadiusCircle(center, radiusMeters));
-  }, [center.lat, center.lng, radiusMeters, mapLoaded]);
+  }, [center, radiusMeters, mapLoaded]);
 
   useEffect(() => {
     if (!mapRef.current || !mapLoaded) return;
     const source = mapRef.current.getSource("hangout-route");
     if (!source) return;
-    source.setData({ type: "FeatureCollection", features: [] });
-    setRouteVisible(false);
-  }, [selected?._id, mapLoaded]);
+    source.setData(routeVisible ? route.data : { type: "FeatureCollection", features: [] });
+  }, [mapLoaded, route, routeVisible]);
 
-  async function loadDetails(hangoutId) {
-    if (!accessToken || !hangoutId) return;
-    setIsDetailLoading(true);
-    try {
-      const data = await hangoutsApi.get(accessToken, hangoutId);
-      const hangout = data?.hangout || null;
-      if (isHangoutClosed(hangout)) {
-        setSelected(null);
-        if (hangoutIdParam && String(hangoutIdParam) === String(hangoutId)) {
-          setShowHangoutClosedModal(true);
-        }
-      } else {
-        setSelected(hangout);
-      }
-    } catch {
-      setSelected(null);
-      if (hangoutIdParam && String(hangoutIdParam) === String(hangoutId)) {
-        setShowHangoutClosedModal(true);
-      }
-    } finally {
-      setIsDetailLoading(false);
-    }
-  }
+  useEffect(() => {
+    setRoute(null);
+  }, [selected?._id]);
 
   useEffect(() => {
     if (!selectedId || !accessToken) {
@@ -917,7 +736,7 @@ export default function HangoutsMap() {
       return;
     }
     loadDetails(selectedId);
-  }, [selectedId, accessToken]);
+  }, [selectedId, accessToken, loadDetails]);
 
   useEffect(() => {
     setJoinActionError("");
@@ -975,8 +794,6 @@ export default function HangoutsMap() {
   }
 
   const isCreator = selected && String(selected.creator?.id) === String(user?.id);
-  const isJoined =
-    selected?.attendees?.some((a) => String(a.id) === String(user?.id)) || false;
   const isFull =
     selected?.maxAttendees &&
     selected.attendeeCount >= selected.maxAttendees &&
@@ -1182,8 +999,7 @@ export default function HangoutsMap() {
     if (!source) return;
 
     if (routeVisible) {
-      source.setData({ type: "FeatureCollection", features: [] });
-      setRouteVisible(false);
+      setRoute(null);
       return;
     }
 
@@ -1202,7 +1018,7 @@ export default function HangoutsMap() {
       const data = await r.json();
       if (!r.ok) throw new Error(data?.message || "Route failed");
       const coords = data?.routes?.[0]?.geometry?.coordinates || [];
-      source.setData({
+      const routeData = {
         type: "FeatureCollection",
         features: [
           {
@@ -1211,8 +1027,8 @@ export default function HangoutsMap() {
             properties: {},
           },
         ],
-      });
-      setRouteVisible(true);
+      };
+      setRoute({ id: selected._id, data: routeData });
     } catch (err) {
       setRouteError(err.message || "Route failed");
     } finally {
@@ -1374,18 +1190,6 @@ export default function HangoutsMap() {
     }
   }
 
-  async function handleDelete() {
-    if (!selected || !accessToken) return;
-    try {
-      await hangoutsApi.remove(accessToken, selected._id);
-      setSelected(null);
-      setSelectedId(null);
-      await loadFeed(center.lng, center.lat);
-    } catch {
-      // ignore
-    }
-  }
-
   function openRemoveAttendeeConfirm(attendee) {
     if (!attendee?.id || !selected?._id) return;
     setRemoveAttendeeTarget({
@@ -1400,15 +1204,11 @@ export default function HangoutsMap() {
   }
 
   async function confirmRemoveAttendee() {
-    if (!selected?._id || !removeAttendeeTarget?.id || !accessToken) return;
-    try {
-      await hangoutsApi.removeAttendee(accessToken, selected._id, removeAttendeeTarget.id);
-      setRemoveAttendeeTarget(null);
-      await loadFeed(center.lng, center.lat);
-      await loadDetails(selected._id);
-    } catch (err) {
-      setJoinActionError(err.message || "Unable to remove attendee");
-    }
+    if (!isCreator || !selected?._id || !removeAttendeeTarget?.id || !accessToken) return;
+    await hangoutsApi.removeAttendee(accessToken, selected._id, removeAttendeeTarget.id);
+    setRemoveAttendeeTarget(null);
+    await loadFeed(center.lng, center.lat);
+    await loadDetails(selected._id);
   }
 
   function openDeleteConfirm() {
@@ -1421,24 +1221,16 @@ export default function HangoutsMap() {
   }
 
   async function confirmDelete() {
-    await handleDelete();
+    if (!isCreator || !selected?._id || !accessToken) return;
+    await hangoutsApi.remove(accessToken, selected._id);
     setShowDeleteConfirm(false);
+    closeHangoutDetails();
+    await loadFeed(center.lng, center.lat);
   }
 
-  async function handleSubmit(e) {
-    e.preventDefault();
-    if (!accessToken || !draftPin) return;
-    if (!formState.title.trim()) {
-      setFormError("Title is required.");
-      return;
-    }
-
-    if (!formState.startsAt) {
-      setFormError("Start time is required.");
-      return;
-    }
-    const startsAt = formState.startsAt.toISOString();
-
+  async function handleSubmit(start) {
+    if (!accessToken || !draftPin) throw new Error("Failed to create hangout.");
+    const startsAt = start.toISOString();
     const payload = {
       title: formState.title.trim(),
       description: formState.description.trim(),
@@ -1454,31 +1246,14 @@ export default function HangoutsMap() {
       payload.createGroupChat = formState.createGroupChat !== false;
     }
 
-    try {
-      if (isEditing && editingId) {
-        await hangoutsApi.update(accessToken, editingId, payload);
-      } else {
-        await hangoutsApi.create(accessToken, payload);
-      }
-      setShowCreate(false);
-      setIsEditing(false);
-      setEditingId(null);
-      setDraftPin(null);
-      setFormState({
-        title: "",
-        description: "",
-        startsAt: null,
-        durationMinutes: 120,
-        visibility: "friends",
-        maxAttendees: "",
-        anyoneCanJoin: true,
-        createGroupChat: true,
-      });
-      await loadFeed(center.lng, center.lat);
-      if (selectedId) await loadDetails(selectedId);
-    } catch (err) {
-      setFormError(err.message || "Failed to create hangout.");
+    if (isEditing && editingId) {
+      await hangoutsApi.update(accessToken, editingId, payload);
+    } else {
+      await hangoutsApi.create(accessToken, payload);
     }
+    closeModal();
+    await loadFeed(center.lng, center.lat);
+    if (selectedId) await loadDetails(selectedId);
   }
 
   function handleShowMap() {
@@ -1647,7 +1422,7 @@ export default function HangoutsMap() {
     }, 400);
 
     return () => clearTimeout(timer);
-  }, [searchQuery, mapReady, mapboxToken, center.lat, center.lng]);
+  }, [searchQuery, mapReady, mapboxToken, center.lat, center.lng, searchCountry]);
 
   function handleSelectResult(feature) {
     if (!feature?.center || feature.center.length < 2) return;
@@ -1696,26 +1471,20 @@ export default function HangoutsMap() {
     }
     setIsEditing(true);
     setEditingId(selected._id);
+    const start = selected.startsAt ? dayjs(selected.startsAt) : null;
+    const end = selected.endsAt ? dayjs(selected.endsAt) : null;
     setFormState({
       title: selected.title || "",
       description: selected.description || "",
-      startsAt: selected.startsAt ? dayjs(selected.startsAt) : null,
-      durationMinutes: Math.max(
-        15,
-        selected.endsAt && selected.startsAt
-          ? Math.round(
-              (new Date(selected.endsAt).getTime() -
-                new Date(selected.startsAt).getTime()) /
-                60000
-            )
-          : 120
-      ),
+      startsAt: start?.isValid() ? start : null,
+      durationMinutes: start?.isValid() && end?.isValid()
+        ? Math.max(15, Math.round((end.valueOf() - start.valueOf()) / 60000))
+        : 120,
       visibility: selected.visibility || "friends",
       maxAttendees: selected.maxAttendees ?? "",
       anyoneCanJoin: (selected.joinPolicy || "open") !== "approval",
       createGroupChat: true,
     });
-    setFormError("");
     setShowCreate(true);
   }
 
@@ -1735,25 +1504,6 @@ export default function HangoutsMap() {
     }
   }, [center, zoom, radiusMeters, mapReady]);
 
-  useEffect(() => {
-    const hasOverlay =
-      (isTabletLayout && (leftDrawerOpen || rightDrawerOpen)) ||
-      (isMobileLayout && mobileControlsOpen);
-    if (!hasOverlay) return undefined;
-    const onKeyDown = (event) => {
-      if (event.key !== "Escape") return;
-      if (isTabletLayout) {
-        setLeftDrawerOpen(false);
-        setRightDrawerOpen(false);
-      }
-      if (isMobileLayout) {
-        setMobileControlsOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isTabletLayout, isMobileLayout, leftDrawerOpen, rightDrawerOpen, mobileControlsOpen]);
-
   const openListDrawer = useCallback(() => {
     setLeftDrawerOpen(true);
     setRightDrawerOpen(false);
@@ -1768,157 +1518,6 @@ export default function HangoutsMap() {
     setLeftDrawerOpen(false);
     setRightDrawerOpen(false);
   }, []);
-
-  const cycleMobileSheetState = useCallback(() => {
-    setMobileSheetState((prev) => {
-      if (prev === "collapsed") return "mid";
-      if (prev === "mid") return "full";
-      return "mid";
-    });
-  }, []);
-
-  const getMobileSheetSnapHeights = useCallback(() => {
-    const viewportHeight =
-      typeof window === "undefined"
-        ? 0
-        : window.visualViewport?.height || window.innerHeight || 0;
-
-    const collapsed = MOBILE_SHEET_COLLAPSED_HEIGHT;
-    if (viewportHeight <= 0) {
-      return {
-        collapsed,
-        mid: collapsed + 180,
-        full: collapsed + 360,
-      };
-    }
-
-    const full = Math.max(collapsed + 120, Math.round(viewportHeight * MOBILE_SHEET_FULL_RATIO));
-    const rawMid = Math.max(collapsed + 80, Math.round(viewportHeight * MOBILE_SHEET_MID_RATIO));
-    const mid = Math.min(rawMid, full - 40);
-
-    return { collapsed, mid, full };
-  }, []);
-
-  const getNearestMobileSheetState = useCallback(
-    (height) => {
-      const { collapsed, mid, full } = getMobileSheetSnapHeights();
-      const candidates = [
-        { state: "collapsed", height: collapsed },
-        { state: "mid", height: mid },
-        { state: "full", height: full },
-      ];
-
-      return candidates.reduce((closest, next) =>
-        Math.abs(next.height - height) < Math.abs(closest.height - height) ? next : closest
-      ).state;
-    },
-    [getMobileSheetSnapHeights]
-  );
-
-  const finishMobileSheetDrag = useCallback(
-    (pointerId) => {
-      const dragState = mobileSheetDragStateRef.current;
-      if (!dragState || dragState.pointerId !== pointerId) return;
-
-      const didDrag = mobileSheetDragMovedRef.current;
-      const currentHeight = mobileSheetRef.current?.getBoundingClientRect().height;
-      const finalHeight =
-        typeof currentHeight === "number" && Number.isFinite(currentHeight)
-          ? currentHeight
-          : dragState.startHeight;
-
-      mobileSheetDragStateRef.current = null;
-      mobileSheetDragMovedRef.current = false;
-      setIsMobileSheetDragging(false);
-      setMobileSheetDragHeight(null);
-
-      if (!didDrag) return;
-
-      suppressSheetHandleClickRef.current = true;
-      setMobileSheetState(getNearestMobileSheetState(finalHeight));
-    },
-    [getNearestMobileSheetState]
-  );
-
-  const handleMobileSheetPointerDown = useCallback(
-    (event) => {
-      if (!isMobileLayout) return;
-      if (event.pointerType === "mouse" && event.button !== 0) return;
-
-      const sheetNode = mobileSheetRef.current;
-      if (!sheetNode) return;
-
-      const startHeight = sheetNode.getBoundingClientRect().height;
-      mobileSheetDragStateRef.current = {
-        pointerId: event.pointerId,
-        startY: event.clientY,
-        startHeight,
-      };
-      mobileSheetDragMovedRef.current = false;
-      setIsMobileSheetDragging(true);
-      setMobileSheetDragHeight(startHeight);
-
-      try {
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      } catch {
-        // no-op
-      }
-    },
-    [isMobileLayout]
-  );
-
-  const handleMobileSheetPointerMove = useCallback(
-    (event) => {
-      const dragState = mobileSheetDragStateRef.current;
-      if (!dragState || dragState.pointerId !== event.pointerId) return;
-
-      const deltaY = event.clientY - dragState.startY;
-      if (!mobileSheetDragMovedRef.current && Math.abs(deltaY) >= MOBILE_SHEET_DRAG_THRESHOLD_PX) {
-        mobileSheetDragMovedRef.current = true;
-      }
-
-      const { collapsed, full } = getMobileSheetSnapHeights();
-      const nextHeight = Math.min(full, Math.max(collapsed, dragState.startHeight - deltaY));
-      setMobileSheetDragHeight(nextHeight);
-    },
-    [getMobileSheetSnapHeights]
-  );
-
-  const handleMobileSheetPointerUp = useCallback(
-    (event) => {
-      finishMobileSheetDrag(event.pointerId);
-      try {
-        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-      } catch {
-        // no-op
-      }
-    },
-    [finishMobileSheetDrag]
-  );
-
-  const handleMobileSheetPointerCancel = useCallback(
-    (event) => {
-      finishMobileSheetDrag(event.pointerId);
-      try {
-        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-      } catch {
-        // no-op
-      }
-    },
-    [finishMobileSheetDrag]
-  );
-
-  const handleMobileSheetHandleClick = useCallback(() => {
-    if (suppressSheetHandleClickRef.current) {
-      suppressSheetHandleClickRef.current = false;
-      return;
-    }
-    cycleMobileSheetState();
-  }, [cycleMobileSheetState]);
 
   function handleRecenter() {
     if (!userLocation) return;
@@ -1952,20 +1551,25 @@ export default function HangoutsMap() {
 
   useEffect(() => {
     if (!isDetailOpen) return;
+    const previous = document.activeElement;
+    detailRef.current?.focus({ preventScroll: true });
     const onKeyDown = (event) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         closeHangoutDetails();
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (previous?.isConnected && previous !== document.body) previous.focus();
+      else mapRef.current?.getCanvas().focus();
+    };
   }, [isDetailOpen]);
 
   useEffect(() => {
-    document.body.style.overflow = isDetailOpen ? "hidden" : "";
-    return () => {
-      document.body.style.overflow = "";
-    };
+    if (!isDetailOpen || document.body.classList.contains("overflow-hidden")) return;
+    document.body.classList.add("overflow-hidden");
+    return () => document.body.classList.remove("overflow-hidden");
   }, [isDetailOpen]);
 
   function closeHangoutClosedModal() {
@@ -1978,578 +1582,264 @@ export default function HangoutsMap() {
     nav(query ? `/app/map?${query}` : "/app/map", { replace: true });
   }
 
-  function renderHangoutList(items, emptyCopy, options = {}) {
-    const { splitTimeRow = false } = options;
-    if (isLoading) {
-      return <div className="hangouts-panel-muted">Loading hangouts...</div>;
+  function selectHangout(hangout) {
+    closeTabletDrawers();
+    setMobileControlsOpen(false);
+    openHangoutDetails(hangout);
+    const coords = hangout.location?.coordinates;
+    if (mapRef.current && mapLoaded && coords?.length === 2) {
+      mapRef.current.flyTo({ center: coords, zoom: 14, essential: true });
     }
-    if (items.length === 0) {
-      return <div className="hangouts-panel-muted">{emptyCopy}</div>;
-    }
-    return (
-      <div className="hangouts-list">
-        {items.map((h) => (
-          <button
-            key={h._id}
-            type="button"
-            className={`hangout-list-item${selectedId === h._id ? " is-active" : ""}`}
-            onClick={() => {
-              openHangoutDetails(h);
-              const coords = h.location?.coordinates;
-              if (
-                mapRef.current &&
-                mapLoaded &&
-                coords &&
-                coords.length === 2
-              ) {
-                mapRef.current.flyTo({
-                  center: coords,
-                  zoom: 14,
-                  essential: true,
-                });
-              }
-            }}
-          >
-            {(() => {
-              const coords = h.location?.coordinates;
-              const km =
-                userLocation && coords && coords.length === 2
-                  ? distanceKm(userLocation, { lng: coords[0], lat: coords[1] })
-                  : null;
-              const distanceText =
-                typeof km === "number"
-                  ? `${km.toFixed(2)} km`
-                  : formatDistance(h.distanceMeters) || "Nearby";
-              return (
-                <>
-            {resolveAvatar(h.creator?.avatarUrl) ? (
-              <img
-                src={resolveAvatar(h.creator?.avatarUrl)}
-                alt={h.creator?.username || "Creator"}
-                className="hangout-list-avatar hangout-list-avatar-img"
-              />
-            ) : (
-              <div className="hangout-list-avatar">
-                {getInitial(h.creator?.username || h.title)}
-              </div>
-            )}
-            <div className="hangout-list-body">
-              <div className="hangout-list-title">{h.title || "Untitled"}</div>
-              <div className="hangout-list-subtitle">
-                {h.creator?.username || "Unknown"}
-              </div>
-              {splitTimeRow ? (
-                <>
-                  <div className="hangout-list-meta">
-                    <span>{distanceText}</span>
-                  </div>
-                  <div className="hangout-list-meta">
-                    <span>{h.timeLabel || formatDateTime(h.startsAt) || "Time TBD"}</span>
-                  </div>
-                </>
-              ) : (
-                <div className="hangout-list-meta">
-                  <span>{distanceText}</span>
-                  <span>{h.timeLabel || formatDateTime(h.startsAt) || "Time TBD"}</span>
-                </div>
-              )}
-              <div className="hangout-list-meta">
-                <span>{h.attendeeCount || h.attendees?.length || 0} attending</span>
-              </div>
-            </div>
-                </>
-              );
-            })()}
-          </button>
-        ))}
-      </div>
-    );
   }
 
-  const canRenderPanels = mapReady && locationEnabled !== false;
-  const withinListContent = renderHangoutList(
-    feed,
-    "No hangouts within this radius yet.",
-    { splitTimeRow: true }
+  function getDistance(hangout) {
+    const coords = hangout.location?.coordinates;
+    if (userLocation && coords?.length === 2) {
+      return distanceKm(userLocation, { lng: coords[0], lat: coords[1] }).toFixed(2) + " km";
+    }
+    return formatDistance(hangout.distanceMeters) || "Nearby";
+  }
+
+  const canRenderPanels = mapReady && locationEnabled === true && !!mapboxToken;
+  const listProps = { isLoading, selectedId, onSelect: selectHangout, getDistance };
+  const withinListContent = (
+    <HangoutList {...listProps} items={feed} emptyCopy="No hangouts within this radius yet." />
   );
-  const joinedListContent = renderHangoutList(
-    showMyHangouts ? myHangouts : joinedHangouts,
-    showMyHangouts
-      ? "You have not created any hangouts yet."
-      : "You have not joined any hangouts yet."
+  const joinedListContent = (
+    <HangoutList
+      {...listProps}
+      items={showMyHangouts ? myHangouts : joinedHangouts}
+      emptyCopy={showMyHangouts
+        ? "You have not created any hangouts yet."
+        : "You have not joined any hangouts yet."}
+    />
   );
   const mobileNearbySummary = isLoading
     ? "Loading hangouts..."
     : `${feed.length} hangouts nearby`;
 
+  const nearby = (
+    <HangoutsPanel
+      showHint={isDesktopLayout}
+      searchRef={searchRef}
+      searchQuery={searchQuery}
+      onChangeSearchQuery={(e) => setSearchQuery(e.target.value)}
+      onSubmitSearch={handleSearch}
+      searchError={searchError}
+      searchResults={searchResults}
+      onSelectResult={handleSelectResult}
+      radiusMeters={radiusMeters}
+      showWithinList={showWithinList}
+      onToggleWithinList={() => setShowWithinList((prev) => !prev)}
+      showIcon={showIcon}
+      hiddenIcon={hiddenIcon}
+      listContent={withinListContent}
+    />
+  );
+  const controls = (
+    <ControlsPanel
+      radiusMeters={radiusMeters}
+      onChangeRadius={(e) => setRadiusMeters(Number(e.target.value))}
+      shareAllEnabled={shareAllEnabled}
+      onToggleShareAll={handleToggleShareAll}
+      shareAllLoading={shareAllLoading}
+      shareAllNote={shareAllNote}
+      onShareAllNoteChange={(e) => setShareAllNote(e.target.value)}
+      shareAllError={shareAllError}
+      showMyHangouts={showMyHangouts}
+      onToggleMyHangouts={() => setShowMyHangouts((prev) => !prev)}
+      showJoinedList={showJoinedList}
+      onToggleJoinedList={() => setShowJoinedList((prev) => !prev)}
+      joinedHangoutsCount={joinedHangouts.length}
+      myHangoutsCount={myHangouts.length}
+      showIcon={showIcon}
+      hiddenIcon={hiddenIcon}
+      joinedListContent={joinedListContent}
+    />
+  );
+  const actionClass = dark ? "btn btn-light shadow-sm" : "btn btn-dark shadow-sm";
+
   return (
-    <div
-      className={`hangouts-map-page ${pageLayoutClass} ${
-        isMobileLayout ? `mobile-sheet-${mobileSheetState}` : ""
-      }`.trim()}
-    >
-      {!mapboxToken && (
-        <div className="alert alert-warning">
-          Missing Mapbox token. Set VITE_MAPBOX_TOKEN to load the map.
-        </div>
-      )}
-
-      <div className="hangouts-map-layout">
-        <div className="hangouts-map-center">
-          <MapCanvas
-            mapReady={mapReady}
-            locating={locating}
-            locationEnabled={locationEnabled}
-            mapContainerRef={mapContainerRef}
-            onLoadMap={handleShowMap}
-          >
-            {canRenderPanels && isDesktopLayout && (
-              <>
-                <div className="map-left-stack map-overlay">
-                  <HangoutsPanel
-                    searchRef={searchRef}
-                    searchQuery={searchQuery}
-                    onChangeSearchQuery={(e) => setSearchQuery(e.target.value)}
-                    onSubmitSearch={handleSearch}
-                    searchError={searchError}
-                    searchResults={searchResults}
-                    onSelectResult={handleSelectResult}
-                    radiusMeters={radiusMeters}
-                    showWithinList={showWithinList}
-                    onToggleWithinList={() => setShowWithinList((prev) => !prev)}
-                    showIcon={showIcon}
-                    hiddenIcon={hiddenIcon}
-                    listContent={withinListContent}
-                    className="map-left-primary map-panel-desktop"
-                  />
+    <>
+      <MapCanvas
+        mapReady={mapReady}
+        locating={locating}
+        locationEnabled={locationEnabled}
+        mapContainerRef={mapContainerRef}
+        onLoadMap={handleShowMap}
+      >
+        {!mapboxToken && (
+          <div role="alert" className="position-absolute top-0 start-0 alert alert-warning">
+            Missing Mapbox token. Set VITE_MAPBOX_TOKEN to load the map.
+          </div>
+        )}
+        {canRenderPanels && isDesktopLayout && (
+          <>
+            <div className="position-absolute top-0 start-0 col-3 z-1 p-3 overflow-y-auto h-75 pe-none">
+              <div className="pe-auto">{nearby}</div>
+            </div>
+            {!isDetailOpen && (
+              <div className="position-absolute top-0 end-0 col-3 z-1 p-3 overflow-y-auto mh-100">
+                {controls}
+                <div className="d-flex justify-content-start mt-2">
+                  <MapActions onRecenter={handleRecenter} disabled={!userLocation} />
                 </div>
-
-                <div className="hangouts-map-toolbar map-overlay">
-                  <ControlsPanel
-                    className="map-controls-desktop"
-                    radiusMeters={radiusMeters}
-                    onChangeRadius={(e) => setRadiusMeters(Number(e.target.value))}
-                    shareAllEnabled={shareAllEnabled}
-                    onToggleShareAll={handleToggleShareAll}
-                    shareAllLoading={shareAllLoading}
-                    shareAllNote={shareAllNote}
-                    onShareAllNoteChange={(e) => setShareAllNote(e.target.value)}
-                    shareAllError={shareAllError}
-                    showMyHangouts={showMyHangouts}
-                    onToggleMyHangouts={() => setShowMyHangouts((prev) => !prev)}
-                    showJoinedList={showJoinedList}
-                    onToggleJoinedList={() => setShowJoinedList((prev) => !prev)}
-                    joinedHangoutsCount={joinedHangouts.length}
-                    myHangoutsCount={myHangouts.length}
-                    showIcon={showIcon}
-                    hiddenIcon={hiddenIcon}
-                    joinedListContent={joinedListContent}
-                    footer={
-                      <div className="map-actions-right">
-                        <MapActions onRecenter={handleRecenter} disabled={!userLocation} />
-                      </div>
-                    }
-                  />
-                </div>
-              </>
-            )}
-
-            {canRenderPanels && isTabletLayout && (
-              <div className="map-floating-actions map-overlay" role="group" aria-label="Map actions">
-                <button
-                  type="button"
-                  className="map-fab-btn"
-                  onClick={openListDrawer}
-                  aria-expanded={leftDrawerOpen}
-                  aria-controls="map-left-drawer"
-                >
-                  List
-                </button>
-                <button
-                  type="button"
-                  className="map-fab-btn"
-                  onClick={openControlsDrawer}
-                  aria-expanded={rightDrawerOpen}
-                  aria-controls="map-right-drawer"
-                >
-                  Controls
-                </button>
-                <MapActions onRecenter={handleRecenter} disabled={!userLocation} />
               </div>
             )}
-
-            {canRenderPanels && isMobileLayout && (
-              <div className="map-floating-actions map-overlay" role="group" aria-label="Map actions">
-                <button
-                  type="button"
-                  className="map-fab-btn"
-                  onClick={() => setMobileControlsOpen(true)}
-                  aria-expanded={mobileControlsOpen}
-                  aria-controls="map-mobile-controls-sheet"
-                >
-                  Controls
-                </button>
-                <MapActions onRecenter={handleRecenter} disabled={!userLocation} />
-              </div>
-            )}
-
-            {canRenderPanels && isMobileLayout && (
-              <section
-                ref={mobileSheetRef}
-                className={`map-mobile-sheet is-${mobileSheetState}${
-                  isMobileSheetDragging ? " is-dragging" : ""
-                } map-overlay`}
-                style={mobileSheetDragHeight != null ? { height: `${mobileSheetDragHeight}px` } : undefined}
-                aria-label="Hangouts list"
-              >
-                <button
-                  type="button"
-                  className="map-mobile-sheet-handle"
-                  onClick={handleMobileSheetHandleClick}
-                  onPointerDown={handleMobileSheetPointerDown}
-                  onPointerMove={handleMobileSheetPointerMove}
-                  onPointerUp={handleMobileSheetPointerUp}
-                  onPointerCancel={handleMobileSheetPointerCancel}
-                  aria-label="Expand hangouts list"
-                >
-                  <span className="map-mobile-sheet-grip" aria-hidden="true" />
-                  <span className="map-mobile-sheet-title">{mobileNearbySummary}</span>
-                </button>
-                {mobileSheetState !== "collapsed" && (
-                  <div className="map-mobile-sheet-body">
-                    <HangoutsPanel
-                      searchRef={searchRef}
-                      searchQuery={searchQuery}
-                      onChangeSearchQuery={(e) => setSearchQuery(e.target.value)}
-                      onSubmitSearch={handleSearch}
-                      searchError={searchError}
-                      searchResults={searchResults}
-                      onSelectResult={handleSelectResult}
-                      radiusMeters={radiusMeters}
-                      showWithinList={showWithinList}
-                      onToggleWithinList={() => setShowWithinList((prev) => !prev)}
-                      showIcon={showIcon}
-                      hiddenIcon={hiddenIcon}
-                      listContent={withinListContent}
-                      showHint={false}
-                      className="map-panel-mobile"
-                    />
-                  </div>
-                )}
-              </section>
-            )}
-
-            <HangoutsLoadingEmpty isLoading={isLoading} mapReady={mapReady} feedLength={feed.length} />
-
-            <aside
-              className={`hangouts-detail-panel ${isDetailOpen ? "is-open" : ""}`}
-              role="dialog"
-              aria-modal="true"
-              aria-hidden={!isDetailOpen}
-            >
-              {selected ? (
-                <HangoutDetailCard
-                  selected={selected}
-                  currentUserId={user?.id}
-                  userLocation={userLocation}
-                  isCreator={isCreator}
-                  isJoined={isJoined}
-                  isFull={isFull}
-                  isDetailLoading={isDetailLoading}
-                  shareEnabled={shareEnabled}
-                  shareError={shareError}
-                  shareLoading={shareLoading}
-                  shareNote={shareNote}
-                  shareNoteError={shareNoteError}
-                  driveDistanceLoading={driveDistanceLoading}
-                  driveDistanceKm={driveDistanceKm}
-                  driveDistanceError={driveDistanceError}
-                  routeLoading={routeLoading}
-                  routeVisible={routeVisible}
-                  routeError={routeError}
-                  formatDateTime={formatDateTime}
-                  resolveAvatar={resolveAvatar}
-                  distanceKm={distanceKm}
-                  onClose={handleCloseDetail}
-                  onJoinLeave={handleJoinLeave}
-                  joinActionError={joinActionError}
-                  isJoinApprovalRequired={isJoinApprovalRequired}
-                  isJoinRequestPending={isJoinRequestPending}
-                  pendingJoinRequests={selected?.pendingJoinRequests || []}
-                  joinRequestActionKey={joinRequestActionKey}
-                  onApproveJoinRequest={handleApproveJoinRequest}
-                  onDeclineJoinRequest={handleDeclineJoinRequest}
-                  onOpenProfile={(username, opts = {}) => {
-                    const clean = String(username || "").replace(/^@+/, "").trim();
-                    if (!clean) return;
-                    const url = `/app/profile/${encodeURIComponent(clean)}`;
-                    if (opts?.newTab) {
-                      window.open(url, "_blank", "noopener,noreferrer");
-                    } else {
-                      nav(url);
-                    }
-                  }}
-                  removeAttendeeIcon={removeAttendeeIcon}
-                  onRequestRemoveAttendee={openRemoveAttendeeConfirm}
-                  onDelete={openDeleteConfirm}
-                  onEdit={openEdit}
-                  onToggleShareLocation={handleToggleShareLocation}
-                  onToggleRoute={handleToggleRoute}
-                  onShareNoteChange={(e) => setShareNote(e.target.value)}
-                  onUpdateAttendeeStatus={handleUpdateAttendeeStatus}
-                  attendeeStatusUpdatingId={attendeeStatusUpdatingId}
-                  attendeeStatusError={attendeeStatusError}
-                />
-              ) : (
-                <div className="hangouts-detail-empty">
-                  {isDetailLoading ? "Loading details..." : "Select a hangout"}
-                </div>
-              )}
-            </aside>
-          </MapCanvas>
-        </div>
-      </div>
-
-      {isTabletLayout && canRenderPanels && (
-        <>
-          <MapOverlayDrawer
-            id="map-left-drawer"
-            side="left"
-            open={leftDrawerOpen}
-            title="Hangouts"
-            onClose={closeTabletDrawers}
-            drawerRef={leftDrawerRef}
-          >
-            <div>
-              <HangoutsPanel
-                searchRef={searchRef}
-                searchQuery={searchQuery}
-                onChangeSearchQuery={(e) => setSearchQuery(e.target.value)}
-                onSubmitSearch={handleSearch}
-                searchError={searchError}
-                searchResults={searchResults}
-                onSelectResult={handleSelectResult}
-                radiusMeters={radiusMeters}
-                showWithinList={showWithinList}
-                onToggleWithinList={() => setShowWithinList((prev) => !prev)}
-                showIcon={showIcon}
-                hiddenIcon={hiddenIcon}
-                listContent={withinListContent}
-                showHint={false}
-                className="map-panel-drawer"
-              />
-            </div>
-          </MapOverlayDrawer>
-
-          <MapOverlayDrawer
-            id="map-right-drawer"
-            side="right"
-            open={rightDrawerOpen}
-            title="Controls"
-            onClose={closeTabletDrawers}
-            drawerRef={rightDrawerRef}
-          >
-            <div>
-              <ControlsPanel
-                radiusMeters={radiusMeters}
-                onChangeRadius={(e) => setRadiusMeters(Number(e.target.value))}
-                shareAllEnabled={shareAllEnabled}
-                onToggleShareAll={handleToggleShareAll}
-                shareAllLoading={shareAllLoading}
-                shareAllNote={shareAllNote}
-                onShareAllNoteChange={(e) => setShareAllNote(e.target.value)}
-                shareAllError={shareAllError}
-                showMyHangouts={showMyHangouts}
-                onToggleMyHangouts={() => setShowMyHangouts((prev) => !prev)}
-                showJoinedList={showJoinedList}
-                onToggleJoinedList={() => setShowJoinedList((prev) => !prev)}
-                joinedHangoutsCount={joinedHangouts.length}
-                myHangoutsCount={myHangouts.length}
-                showIcon={showIcon}
-                hiddenIcon={hiddenIcon}
-                joinedListContent={joinedListContent}
-              />
-            </div>
-          </MapOverlayDrawer>
-        </>
-      )}
-
-      {isMobileLayout && canRenderPanels && (
-        <>
-          <div
-            className={`map-controls-sheet-backdrop ${mobileControlsOpen ? "is-open" : ""}`}
-            onClick={() => setMobileControlsOpen(false)}
-            aria-hidden={!mobileControlsOpen}
-          />
-          <section
-            id="map-mobile-controls-sheet"
-            ref={mobileControlsSheetRef}
-            className={`map-controls-sheet ${mobileControlsOpen ? "is-open" : ""}`}
-            role="dialog"
-            aria-modal="true"
-            aria-hidden={!mobileControlsOpen}
-            aria-label="Map controls"
-          >
-            <div className="map-controls-sheet-header">
-              <div className="fw-semibold">Controls</div>
+          </>
+        )}
+        {canRenderPanels && !isDesktopLayout && !isDetailOpen && (
+          <div role="group" aria-label="Map actions" className="position-absolute top-0 start-0 p-2 d-flex gap-2 z-1">
+            {isTabletLayout && (
               <button
-                type="button"
-                className="map-drawer-close"
-                onClick={() => setMobileControlsOpen(false)}
-                aria-label="Close controls"
+                type="button" className={actionClass}
+                onClick={openListDrawer}
+                aria-expanded={leftDrawerOpen}
+                aria-controls="map-left-drawer"
               >
-                x
+                List
               </button>
-            </div>
-            <div className="map-controls-sheet-body">
-              <ControlsPanel
-                radiusMeters={radiusMeters}
-                onChangeRadius={(e) => setRadiusMeters(Number(e.target.value))}
-                shareAllEnabled={shareAllEnabled}
-                onToggleShareAll={handleToggleShareAll}
-                shareAllLoading={shareAllLoading}
-                shareAllNote={shareAllNote}
-                onShareAllNoteChange={(e) => setShareAllNote(e.target.value)}
-                shareAllError={shareAllError}
-                showMyHangouts={showMyHangouts}
-                onToggleMyHangouts={() => setShowMyHangouts((prev) => !prev)}
-                showJoinedList={showJoinedList}
-                onToggleJoinedList={() => setShowJoinedList((prev) => !prev)}
-                joinedHangoutsCount={joinedHangouts.length}
-                myHangoutsCount={myHangouts.length}
-                showIcon={showIcon}
-                hiddenIcon={hiddenIcon}
-                joinedListContent={joinedListContent}
+            )}
+            <button
+              type="button" className={actionClass}
+              onClick={isTabletLayout ? openControlsDrawer : () => setMobileControlsOpen(true)}
+              aria-expanded={isTabletLayout ? rightDrawerOpen : mobileControlsOpen}
+              aria-controls="map-controls"
+            >
+              Controls
+            </button>
+            <MapActions onRecenter={handleRecenter} disabled={!userLocation} />
+          </div>
+        )}
+        {canRenderPanels && isMobileLayout && !isDetailOpen && (
+          <HangoutSheet summary={mobileNearbySummary}>{nearby}</HangoutSheet>
+        )}
+        {canRenderPanels && !isDetailOpen && (
+          <HangoutsLoadingEmpty isLoading={isLoading} mapReady={mapReady} feedLength={feed.length} />
+        )}
+        {isDetailOpen && (
+          <aside
+            ref={detailRef}
+            tabIndex={-1}
+            className="position-absolute top-0 end-0 h-100 col-11 col-sm-7 col-md-5 col-xl-4 col-xxl-3 overflow-y-auto bg-body shadow z-3 pb-5"
+            aria-label="Hangout details"
+          >
+            {selected ? (
+              <HangoutDetailCard
+                selected={selected}
+                currentUserId={user?.id}
+                userLocation={userLocation}
+                isCreator={isCreator}
+                isJoined={isJoined}
+                isFull={isFull}
+                isDetailLoading={isDetailLoading}
+                shareEnabled={shareEnabled}
+                shareError={shareError}
+                shareLoading={shareLoading}
+                shareNote={shareNote}
+                shareNoteError={shareNoteError}
+                driveDistanceLoading={driveDistanceLoading}
+                driveDistanceKm={driveDistanceKm}
+                driveDistanceError={driveDistanceError}
+                routeLoading={routeLoading}
+                routeVisible={routeVisible}
+                routeError={routeError}
+                formatDateTime={formatDateTime}
+                resolveAvatar={resolveAvatar}
+                distanceKm={distanceKm}
+                onClose={handleCloseDetail}
+                onJoinLeave={handleJoinLeave}
+                joinActionError={joinActionError}
+                isJoinApprovalRequired={isJoinApprovalRequired}
+                isJoinRequestPending={isJoinRequestPending}
+                pendingJoinRequests={selected?.pendingJoinRequests || []}
+                joinRequestActionKey={joinRequestActionKey}
+                onApproveJoinRequest={handleApproveJoinRequest}
+                onDeclineJoinRequest={handleDeclineJoinRequest}
+                onOpenProfile={(username, opts = {}) => {
+                  const clean = String(username || "").replace(/^@+/, "").trim();
+                  if (!clean) return;
+                  const url = `/app/profile/${encodeURIComponent(clean)}`;
+                  if (opts?.newTab) {
+                    window.open(url, "_blank", "noopener,noreferrer");
+                  } else {
+                    nav(url);
+                  }
+                }}
+                onRequestRemoveAttendee={openRemoveAttendeeConfirm}
+                onDelete={openDeleteConfirm}
+                onEdit={openEdit}
+                onToggleShareLocation={handleToggleShareLocation}
+                onToggleRoute={handleToggleRoute}
+                onShareNoteChange={(e) => setShareNote(e.target.value)}
+                onUpdateAttendeeStatus={handleUpdateAttendeeStatus}
+                attendeeStatusUpdatingId={attendeeStatusUpdatingId}
+                attendeeStatusError={attendeeStatusError}
               />
-            </div>
-          </section>
-        </>
-      )}
-      <HangoutModal
-        show={showCreate}
-        isEditing={isEditing}
-        formError={formError}
-        formState={formState}
-        onClose={closeModal}
-        onSubmit={handleSubmit}
-        onChangeField={(key, value) =>
-          setFormState((s) => ({
-            ...s,
-            [key]: value,
-          }))
-        }
-      />
-      {showDeleteConfirm && selected && (
-        <>
-          <div className="modal-backdrop show" />
-          <div className="modal d-block" tabIndex="-1" role="dialog">
-            <div className="modal-dialog modal-dialog-centered">
-              <div className="modal-content">
-                <div className="modal-header">
-                  <h5 className="modal-title">Delete hangout</h5>
-                  <button type="button" className="btn-close" onClick={closeDeleteConfirm} />
-                </div>
-                <div className="modal-body">
-                  <div className="fw-semibold mb-2">
-                    Are you sure you want to delete this hangout?
-                  </div>
-                  <div className="text-muted small">
-                    This will remove â€œ{selected.title || "Untitled"}â€ for everyone.
-                  </div>
-                </div>
-                <div className="modal-footer">
-                  <button
-                    type="button"
-                    className="btn btn-outline-secondary"
-                    onClick={closeDeleteConfirm}
-                  >
-                    Cancel
-                  </button>
-                  <button type="button" className="btn btn-danger" onClick={confirmDelete}>
-                    Delete hangout
-                  </button>
-                </div>
+            ) : (
+              <div className="d-flex align-items-center justify-content-between p-3">
+                <span role="status">{isDetailLoading ? "Loading details..." : "Select a hangout"}</span>
+                <button type="button" className="btn-close" aria-label="Close hangout details" onClick={handleCloseDetail} />
               </div>
-            </div>
-          </div>
-        </>
+            )}
+          </aside>
+        )}
+      </MapCanvas>
+      {canRenderPanels && isTabletLayout && (
+        <MapOverlayDrawer id="map-left-drawer" open={leftDrawerOpen} title="Hangouts" onClose={closeTabletDrawers}>
+          {nearby}
+        </MapOverlayDrawer>
       )}
-      {removeAttendeeTarget && selected && (
-        <>
-          <div className="modal-backdrop show" />
-          <div className="modal d-block" tabIndex="-1" role="dialog">
-            <div className="modal-dialog modal-dialog-centered">
-              <div className="modal-content">
-                <div className="modal-header">
-                  <h5 className="modal-title">Remove attendee</h5>
-                  <button type="button" className="btn-close" onClick={closeRemoveAttendeeConfirm} />
-                </div>
-                <div className="modal-body">
-                  <div className="fw-semibold mb-2">
-                    Are you sure you want to remove {removeAttendeeTarget.displayName} from the
-                    hangout?
-                  </div>
-                  <div className="text-muted small">
-                    They will also be removed from the hangout group chat.
-                  </div>
-                </div>
-                <div className="modal-footer">
-                  <button
-                    type="button"
-                    className="btn btn-outline-secondary"
-                    onClick={closeRemoveAttendeeConfirm}
-                  >
-                    Cancel
-                  </button>
-                  <button type="button" className="btn btn-danger" onClick={confirmRemoveAttendee}>
-                    Remove attendee
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </>
+      {canRenderPanels && !isDesktopLayout && (
+        <MapOverlayDrawer
+          id="map-controls"
+          side={isTabletLayout ? "right" : "bottom"}
+          open={isTabletLayout ? rightDrawerOpen : mobileControlsOpen}
+          title="Controls"
+          onClose={isTabletLayout ? closeTabletDrawers : () => setMobileControlsOpen(false)}
+        >
+          {controls}
+        </MapOverlayDrawer>
+      )}
+      {showCreate && (
+        <HangoutModal
+          isEditing={isEditing}
+          formState={formState}
+          onClose={closeModal}
+          onSubmit={handleSubmit}
+          onChangeField={(key, value) => setFormState((s) => ({ ...s, [key]: value }))}
+        />
+      )}
+      {showDeleteConfirm && selected && isCreator && (
+        <HangoutConfirmation title="Delete hangout" onClose={closeDeleteConfirm} onConfirm={confirmDelete}>
+          <p className="fw-semibold">Are you sure you want to delete this hangout?</p>
+          <p className="small text-body-secondary mb-0">
+            This will remove &ldquo;{selected.title || "Untitled"}&rdquo; for everyone.
+          </p>
+        </HangoutConfirmation>
+      )}
+      {removeAttendeeTarget && selected && isCreator && (
+        <HangoutConfirmation
+          title="Remove attendee"
+          onClose={closeRemoveAttendeeConfirm}
+          onConfirm={confirmRemoveAttendee}
+        >
+          <p className="fw-semibold">
+            Are you sure you want to remove {removeAttendeeTarget.displayName} from the hangout?
+          </p>
+          <p className="small text-body-secondary mb-0">They will also be removed from the hangout group chat.</p>
+        </HangoutConfirmation>
       )}
       {showHangoutClosedModal && (
-        <>
-          <div className="modal-backdrop show" />
-          <div className="modal d-block" tabIndex="-1" role="dialog">
-            <div className="modal-dialog modal-dialog-centered">
-              <div className="modal-content">
-                <div className="modal-header">
-                  <h5 className="modal-title">Hangout closed</h5>
-                  <button
-                    type="button"
-                    className="btn-close"
-                    onClick={closeHangoutClosedModal}
-                  />
-                </div>
-                <div className="modal-body">
-                  <div className="fw-semibold mb-2">
-                    This hangout is no longer available.
-                  </div>
-                  <div className="text-muted small">
-                    {hangoutTitleParam
-                      ? `"${hangoutTitleParam}" has already closed or was removed.`
-                      : "The hangout has already closed or was removed."}
-                  </div>
-                </div>
-                <div className="modal-footer">
-                  <button
-                    type="button"
-                    className="btn btn-dark"
-                    onClick={closeHangoutClosedModal}
-                  >
-                    OK
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </>
+        <HangoutConfirmation title="Hangout closed" onClose={closeHangoutClosedModal}>
+          <p className="fw-semibold">This hangout is no longer available.</p>
+          <p className="small text-body-secondary mb-0">
+            {hangoutTitleParam
+              ? `"${hangoutTitleParam}" has already closed or was removed.`
+              : "The hangout has already closed or was removed."}
+          </p>
+        </HangoutConfirmation>
       )}
-    </div>
+    </>
   );
 }
-
-

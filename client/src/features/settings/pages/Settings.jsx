@@ -3,14 +3,28 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../../../store/AuthContext";
 import { usersApi } from "../../../api/users.api";
 import { API_BASE } from "../../../shared/api/http.js";
-import "./Settings.css";
+import { useDarkMode } from "../../../shared/ui/theme";
+import AvatarCropper from "../../../shared/components/AvatarCropper";
+
+const privacyFields = [
+  ["gender", "Gender", "your gender"],
+  ["birthday", "Birthday / Age", "your birthday"],
+  ["location", "Location", "your location"],
+  ["interests", "Interests", "your interests"],
+  ["about", "About Me", "your about section"],
+  ["friends", "Friends List", "your friends list"],
+  ["hangoutsCreated", "Created Hangouts", "hangouts you created"],
+  ["hangoutsJoined", "Joined Hangouts", "hangouts you joined"],
+];
 
 export default function Settings() {
   const { user, accessToken, setUser } = useAuth();
   const nav = useNavigate();
   const location = useLocation();
-  const imgRef = useRef(null);
-  const dragRef = useRef(null);
+  const dark = useDarkMode();
+  const primary = dark ? "btn btn-light" : "btn btn-dark";
+  const secondary = dark ? "btn btn-outline-light border-light" : "btn btn-outline-dark border-dark";
+  const fileRef = useRef(null);
   const privacyRef = useRef(null);
 
   const [username, setUsername] = useState(user?.username || "");
@@ -19,10 +33,9 @@ export default function Settings() {
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
   const [pendingUrl, setPendingUrl] = useState("");
-  const [imgMeta, setImgMeta] = useState(null);
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
+  const [pendingImage, setPendingImage] = useState(null);
+  const [privacyLoading, setPrivacyLoading] = useState(true);
+  const [privacyError, setPrivacyError] = useState("");
   const [privacySettings, setPrivacySettings] = useState({
     gender: "Public",
     birthday: "Friends",
@@ -34,17 +47,19 @@ export default function Settings() {
     hangoutsJoined: "Only me",
   });
 
-  const VIEW_SIZE = 320;
-  const CROP_DIAMETER = 240;
   const isPrivacyTab = useMemo(
     () => new URLSearchParams(location.search).get("tab") === "privacy",
     [location.search]
   );
 
   useEffect(() => {
-    if (!isPrivacyTab || !privacyRef.current) return;
-    privacyRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [isPrivacyTab]);
+    if (!isPrivacyTab || privacyLoading || !privacyRef.current) return;
+    const headerHeight = document.querySelector("header")?.offsetHeight || 0;
+    window.scrollTo({
+      top: window.scrollY + privacyRef.current.getBoundingClientRect().top - headerHeight,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+  }, [isPrivacyTab, privacyLoading]);
 
   useEffect(() => {
     setUsername(user?.username || "");
@@ -58,7 +73,8 @@ export default function Settings() {
         if (!data?.privacy) return;
         setPrivacySettings((prev) => ({ ...prev, ...data.privacy }));
       })
-      .catch(() => {});
+      .catch(() => setPrivacyError("Unable to load your privacy settings."))
+      .finally(() => setPrivacyLoading(false));
   }, [accessToken]);
 
   const previewUrl = useMemo(() => {
@@ -73,132 +89,50 @@ export default function Settings() {
 
   useEffect(() => {
     if (!pendingUrl) return;
-    const img = new Image();
-    img.onload = () => {
-      const minScale = Math.max(
-        CROP_DIAMETER / img.naturalWidth,
-        CROP_DIAMETER / img.naturalHeight
-      );
-      setImgMeta({
-        width: img.naturalWidth,
-        height: img.naturalHeight,
-        minScale,
-      });
-      setScale(minScale);
-      setOffset({ x: 0, y: 0 });
+    const image = new Image();
+    image.onload = () => setPendingImage(image);
+    image.onerror = () => {
+      setErr("Unable to open this image. Choose another photo.");
+      setPendingUrl("");
     };
-    img.src = pendingUrl;
-  }, [pendingUrl]);
-
-  useEffect(() => {
+    image.src = pendingUrl;
     return () => {
-      if (pendingUrl) URL.revokeObjectURL(pendingUrl);
+      image.onload = null;
+      image.onerror = null;
+      URL.revokeObjectURL(pendingUrl);
     };
   }, [pendingUrl]);
 
-  function clampOffset(next, nextScale, meta) {
-    if (!meta) return next;
-    const radius = CROP_DIAMETER / 2;
-    const dispW = meta.width * nextScale;
-    const dispH = meta.height * nextScale;
-    const maxX = Math.max(0, dispW / 2 - radius);
-    const maxY = Math.max(0, dispH / 2 - radius);
-    return {
-      x: Math.max(-maxX, Math.min(maxX, next.x)),
-      y: Math.max(-maxY, Math.min(maxY, next.y)),
-    };
-  }
-
-  useEffect(() => {
-    if (!imgMeta) return;
-    setOffset((prev) => clampOffset(prev, scale, imgMeta));
-  }, [scale, imgMeta]);
-
-  async function onSelectAvatar(e) {
-    const file = e.target.files?.[0];
+  function onSelectAvatar(event) {
+    const file = event.target.files?.[0];
     if (!file) return;
-
     setErr("");
     setOk("");
-    if (pendingUrl) URL.revokeObjectURL(pendingUrl);
-    const url = URL.createObjectURL(file);
-    setPendingUrl(url);
-    e.target.value = "";
+    setPendingImage(null);
+    setPendingUrl(URL.createObjectURL(file));
+    event.target.value = "";
   }
 
-  function handlePointerDown(e) {
-    if (!imgMeta) return;
-    setIsDragging(true);
-    dragRef.current = {
-      x: e.clientX,
-      y: e.clientY,
-      offset,
-    };
-    e.currentTarget.setPointerCapture(e.pointerId);
+  function closeCropper() {
+    setPendingUrl("");
+    setPendingImage(null);
+    // Wait until React has re-enabled the file input after an upload.
+    requestAnimationFrame(() => fileRef.current?.focus());
   }
 
-  function handlePointerMove(e) {
-    if (!isDragging || !dragRef.current || !imgMeta) return;
-    const dx = e.clientX - dragRef.current.x;
-    const dy = e.clientY - dragRef.current.y;
-    const next = {
-      x: dragRef.current.offset.x + dx,
-      y: dragRef.current.offset.y + dy,
-    };
-    setOffset(clampOffset(next, scale, imgMeta));
-  }
-
-  function handlePointerUp() {
-    setIsDragging(false);
-    dragRef.current = null;
-  }
-
-  async function getCroppedBlob() {
-    if (!imgMeta || !imgRef.current) return null;
-    const size = 256;
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-
-    const radius = size / 2;
-    ctx.beginPath();
-    ctx.arc(radius, radius, radius, 0, Math.PI * 2);
-    ctx.closePath();
-    ctx.clip();
-
-    const canvasScale = size / CROP_DIAMETER;
-    const dispW = imgMeta.width * scale;
-    const dispH = imgMeta.height * scale;
-    const imgLeft = VIEW_SIZE / 2 - dispW / 2 + offset.x;
-    const imgTop = VIEW_SIZE / 2 - dispH / 2 + offset.y;
-    const drawX = (imgLeft - (VIEW_SIZE / 2 - CROP_DIAMETER / 2)) * canvasScale;
-    const drawY = (imgTop - (VIEW_SIZE / 2 - CROP_DIAMETER / 2)) * canvasScale;
-    const drawW = dispW * canvasScale;
-    const drawH = dispH * canvasScale;
-    ctx.drawImage(imgRef.current, drawX, drawY, drawW, drawH);
-
-    return new Promise((resolve) => {
-      canvas.toBlob((blob) => resolve(blob), "image/png", 0.92);
-    });
-  }
-
-  async function onConfirmAvatar() {
-    if (!pendingUrl || savingAvatar) return;
+  async function onConfirmAvatar(canvas) {
+    if (!canvas || savingAvatar) return;
     setErr("");
     setOk("");
     setSavingAvatar(true);
     try {
-      const blob = await getCroppedBlob();
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
       if (!blob) throw new Error("Failed to crop image");
       const file = new File([blob], "avatar.png", { type: "image/png" });
       const data = await usersApi.uploadAvatar(accessToken, file);
       if (data?.user) setUser(data.user);
       setOk("Avatar updated");
-      if (pendingUrl) URL.revokeObjectURL(pendingUrl);
-      setPendingUrl("");
-      setImgMeta(null);
+      closeCropper();
     } catch (e2) {
       setErr(e2.message);
     } finally {
@@ -206,13 +140,8 @@ export default function Settings() {
     }
   }
 
-  function onCancelAvatar() {
-    if (pendingUrl) URL.revokeObjectURL(pendingUrl);
-    setPendingUrl("");
-    setImgMeta(null);
-  }
-
   async function updatePrivacy(key, value) {
+    setPrivacyError("");
     setPrivacySettings((prev) => ({ ...prev, [key]: value }));
     if (!accessToken) return;
     try {
@@ -221,10 +150,12 @@ export default function Settings() {
         setUser((prev) => ({ ...(prev || {}), privacy: data.privacy }));
       }
     } catch {
-      // keep UI responsive even if save fails
+      setPrivacySettings((prev) =>
+        prev[key] === value ? { ...prev, [key]: privacySettings[key] } : prev
+      );
+      setPrivacyError("Unable to save this privacy setting. Please try again.");
     }
   }
-
 
   async function onSave(e) {
     e.preventDefault();
@@ -245,293 +176,128 @@ export default function Settings() {
   }
 
   return (
-    <div className="container py-4 settings-page" style={{ maxWidth: 720 }}>
-      <div className="d-flex align-items-center justify-content-between mb-3">
+    <div className="col-12 col-lg-10 col-xl-8 col-xxl-7 mx-auto px-2 px-sm-3 py-4 text-body">
+      <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
         <h3 className="fw-bold m-0">Settings</h3>
-        <button
-          type="button"
-          className="btn btn-outline-secondary btn-sm"
-          onClick={() => nav("/app")}
-        >
+        <button type="button" className={secondary} onClick={() => nav("/app")}>
           Back to app
         </button>
       </div>
 
-      {err && <div className="alert alert-danger">{err}</div>}
-      {ok && <div className="alert alert-success">{ok}</div>}
+      {err && <div role="alert" className="alert alert-secondary text-break">{err}</div>}
+      {ok && <div role="status" className="alert alert-secondary">{ok}</div>}
 
-      <div className="border rounded p-3 mb-4">
-        <h5 className="fw-bold mb-3">Profile</h5>
-
-        <div className="d-flex align-items-center gap-3 mb-3">
-          {previewUrl ? (
-            <img
-              src={previewUrl}
-              alt="Avatar"
-              width={72}
-              height={72}
-              style={{ borderRadius: "50%", objectFit: "cover" }}
-            />
-          ) : (
-            <div
-              className="chat-settings-avatar chat-settings-avatar-fallback"
-              style={{ width: 72, height: 72, fontSize: "1.4rem" }}
-            >
-              {String(user?.username || "?").charAt(0).toUpperCase()}
-            </div>
-          )}
-          <div>
-            <div className="small text-muted mb-1">Upload avatar</div>
+      <section className="bg-body border rounded-3 p-3 p-md-4 mb-4" aria-labelledby="profile-heading">
+        <h4 id="profile-heading" className="fs-5 fw-bold mb-3">Profile</h4>
+        <div className="row g-3 align-items-center mb-3">
+          <div className="col-12 col-sm-auto">
+            {previewUrl ? (
+              <img
+                src={previewUrl}
+                alt="Avatar"
+                width="72"
+                height="72"
+                className="rounded-circle object-fit-cover"
+              />
+            ) : (
+              <svg
+                width="72"
+                height="72"
+                className="rounded-circle bg-body-secondary fs-4 fw-semibold"
+                aria-hidden="true"
+              >
+                <text x="50%" y="50%" textAnchor="middle" dominantBaseline="central" fill="currentColor">
+                  {String(user?.username || "?").charAt(0).toUpperCase()}
+                </text>
+              </svg>
+            )}
+          </div>
+          <div className="col-12 col-sm">
+            <label className="form-label" htmlFor="avatar-file">Upload avatar</label>
             <input
+              ref={fileRef}
+              id="avatar-file"
               type="file"
               accept="image/*"
               onChange={onSelectAvatar}
-              className="form-control form-control-sm"
+              className="form-control"
+              disabled={savingAvatar}
             />
           </div>
         </div>
 
-        {pendingUrl && (
-          <div className="avatar-cropper-card mb-4">
-            <div className="avatar-cropper-header">
-              <div className="fw-semibold">Crop avatar</div>
-              <div className="text-muted small">Drag to reposition</div>
-            </div>
-            <div
-              className="avatar-cropper"
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerLeave={handlePointerUp}
-              style={{ cursor: isDragging ? "grabbing" : "grab" }}
-            >
-              <img
-                ref={imgRef}
-                src={pendingUrl}
-                alt="Crop preview"
-                style={{
-                  "--tx": `${offset.x}px`,
-                  "--ty": `${offset.y}px`,
-                  "--scale": scale,
-                }}
-              />
-              <div className="avatar-cropper-overlay" />
-              <div className="avatar-cropper-ring" />
-            </div>
-            <div className="avatar-cropper-controls">
-              <label className="form-label mb-1">Zoom</label>
-              <input
-                type="range"
-                min={imgMeta?.minScale || 1}
-                max={(imgMeta?.minScale || 1) * 3}
-                step="0.01"
-                value={scale}
-                onChange={(e) => setScale(Number(e.target.value))}
-                className="form-range"
-              />
-            </div>
-            <div className="avatar-cropper-actions">
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={onCancelAvatar}
-                disabled={savingAvatar}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={onConfirmAvatar}
-                disabled={savingAvatar}
-              >
-                {savingAvatar ? "Saving..." : "Confirm"}
-              </button>
-            </div>
-          </div>
+        {pendingUrl && !pendingImage && <div role="status" className="mb-3">Loading image...</div>}
+        {pendingImage && (
+          <AvatarCropper
+            image={pendingImage}
+            saving={savingAvatar}
+            onCancel={closeCropper}
+            onConfirm={onConfirmAvatar}
+          />
         )}
 
         <form onSubmit={onSave}>
           <div className="mb-3">
-            <label className="form-label">Username</label>
+            <label htmlFor="settings-username" className="form-label">Username</label>
             <input
+              id="settings-username"
               className="form-control"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
           </div>
-
           <div className="mb-3">
-            <label className="form-label">Email</label>
+            <label htmlFor="settings-email" className="form-label">Email</label>
             <input
-              className="form-control"
+              id="settings-email"
+              className="form-control bg-body-tertiary"
               value={user?.email || ""}
               readOnly
             />
           </div>
-
-          <button className="btn settings-save-btn" type="submit" disabled={saving}>
+          <button className={primary} type="submit" disabled={saving}>
             {saving ? "Saving..." : "Save"}
           </button>
         </form>
-      </div>
+      </section>
 
-      <div ref={privacyRef} className="border rounded p-3 privacy-card">
-        <h5 className="fw-bold mb-3">Privacy</h5>
-        <div className="privacy-row">
-          <div>
-            <div className="privacy-label">Gender</div>
-            <div className="text-muted small">Control who can see your gender.</div>
+      <section ref={privacyRef} className="bg-body border rounded-3 p-3 p-md-4" aria-labelledby="privacy-heading">
+        <h4 id="privacy-heading" className="fs-5 fw-bold mb-3">Privacy</h4>
+        {privacyError && <div role="alert" className="alert alert-secondary">{privacyError}</div>}
+        {privacyLoading ? (
+          <div role="status" className="d-flex align-items-center gap-2">
+            <span className="spinner-border spinner-border-sm" aria-hidden="true" />
+            Loading privacy settings
           </div>
-          <div className="privacy-toggle">
-            {["Public", "Friends", "Only me"].map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`privacy-option ${privacySettings.gender === opt ? "is-active" : ""}`}
-                onClick={() => updatePrivacy("gender", opt)}
-              >
-                {opt}
-              </button>
+        ) : (
+          <div className="list-group list-group-flush">
+            {privacyFields.map(([key, label, subject]) => (
+              <div key={key} className="list-group-item px-0 py-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <div>
+                  <div className="fw-semibold" id={`privacy-${key}`}>{label}</div>
+                  <div className="small text-body-secondary">Control who can see {subject}.</div>
+                </div>
+                <div className="d-flex flex-wrap gap-1" role="group" aria-labelledby={`privacy-${key}`}>
+                  {["Public", "Friends", "Only me"].map((option) => {
+                    const selected = privacySettings[key] === option;
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        aria-pressed={selected}
+                        className={`${selected ? primary : secondary} rounded-pill px-2 py-2`}
+                        onClick={() => updatePrivacy(key, option)}
+                      >
+                        {option}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             ))}
           </div>
-        </div>
-        <div className="privacy-row">
-          <div>
-            <div className="privacy-label">Birthday / Age</div>
-            <div className="text-muted small">Control who can see your birthday.</div>
-          </div>
-          <div className="privacy-toggle">
-            {["Public", "Friends", "Only me"].map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`privacy-option ${privacySettings.birthday === opt ? "is-active" : ""}`}
-                onClick={() => updatePrivacy("birthday", opt)}
-              >
-                {opt}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="privacy-row">
-          <div>
-            <div className="privacy-label">Location</div>
-            <div className="text-muted small">Control who can see your location.</div>
-          </div>
-          <div className="privacy-toggle">
-            {["Public", "Friends", "Only me"].map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`privacy-option ${privacySettings.location === opt ? "is-active" : ""}`}
-                onClick={() => updatePrivacy("location", opt)}
-              >
-                {opt}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="privacy-row">
-          <div>
-            <div className="privacy-label">Interests</div>
-            <div className="text-muted small">Control who can see your interests.</div>
-          </div>
-          <div className="privacy-toggle">
-            {["Public", "Friends", "Only me"].map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`privacy-option ${privacySettings.interests === opt ? "is-active" : ""}`}
-                onClick={() => updatePrivacy("interests", opt)}
-              >
-                {opt}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="privacy-row">
-          <div>
-            <div className="privacy-label">About Me</div>
-            <div className="text-muted small">Control who can see your about section.</div>
-          </div>
-          <div className="privacy-toggle">
-            {["Public", "Friends", "Only me"].map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`privacy-option ${privacySettings.about === opt ? "is-active" : ""}`}
-                onClick={() => updatePrivacy("about", opt)}
-              >
-                {opt}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="privacy-row">
-          <div>
-            <div className="privacy-label">Friends List</div>
-            <div className="text-muted small">Control who can see your friends list.</div>
-          </div>
-          <div className="privacy-toggle">
-            {["Public", "Friends", "Only me"].map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`privacy-option ${privacySettings.friends === opt ? "is-active" : ""}`}
-                onClick={() => updatePrivacy("friends", opt)}
-              >
-                {opt}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="privacy-row">
-          <div>
-            <div className="privacy-label">Created Hangouts</div>
-            <div className="text-muted small">
-              Control who can see hangouts you created.
-            </div>
-          </div>
-          <div className="privacy-toggle">
-            {["Public", "Friends", "Only me"].map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`privacy-option ${
-                  privacySettings.hangoutsCreated === opt ? "is-active" : ""
-                }`}
-                onClick={() => updatePrivacy("hangoutsCreated", opt)}
-              >
-                {opt}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="privacy-row">
-          <div>
-            <div className="privacy-label">Joined Hangouts</div>
-            <div className="text-muted small">
-              Control who can see hangouts you joined.
-            </div>
-          </div>
-          <div className="privacy-toggle">
-            {["Public", "Friends", "Only me"].map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                className={`privacy-option ${
-                  privacySettings.hangoutsJoined === opt ? "is-active" : ""
-                }`}
-                onClick={() => updatePrivacy("hangoutsJoined", opt)}
-              >
-                {opt}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+        )}
+      </section>
     </div>
   );
 }
-

@@ -57,9 +57,13 @@ export function CallProvider({ children }) {
   const { user, accessToken } = useAuth();
   const [incomingCall, setIncomingCall] = useState(null);
   const [outgoingCallId, setOutgoingCallId] = useState("");
-  const [isInCall, setIsInCall] = useState(
-    () => Boolean(localStorage.getItem("call:active"))
-  );
+  const [isInCall, setIsInCall] = useState(() => {
+    try {
+      return Boolean(localStorage.getItem("call:active"));
+    } catch {
+      return false;
+    }
+  });
   const timeoutRef = useRef(null);
 
   const joinGroupCall = useCallback(
@@ -441,4 +445,3 @@ export function useCall() {
   if (!ctx) throw new Error("useCall must be used inside CallProvider");
   return ctx;
 }
-

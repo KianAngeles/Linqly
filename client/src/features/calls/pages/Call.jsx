@@ -2,6 +2,7 @@
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../../store/AuthContext";
 import { socket } from "../../../shared/realtime/socket.js";
+import CallControls from "../components/CallControls";
 import CallLayout from "../components/CallLayout";
 import GroupCallAdminMenu from "../components/GroupCallAdminMenu";
 import { messagesApi } from "../../../api/messages.api";
@@ -2131,126 +2132,145 @@ export default function Call() {
   );
 
   return (
-    <div className="call-page">
-      <div className="call-topbar">
-        <div className="call-title">Call</div>
-        <div className="d-flex align-items-center gap-2">
-          <button
-            type="button"
-            className="call-debug-toggle-btn"
-            onClick={() => {
-              setShowDebugPanel((prev) => !prev);
-              pushCallDebugEvent("debug_panel_toggle", {
-                nextOpen: !showDebugPanel,
-              });
-            }}
-          >
-            {showDebugPanel ? "Hide Debug" : "Show Debug"}
-          </button>
-          <div className="call-status">
-            {status === "ringing" && "Ringing..."}
-            {status === "connecting" && "Connecting..."}
-            {status === "in-call" && "Connected"}
-            {status === "ended" && "Call ended"}
+    <main className="vh-100 d-flex flex-column bg-body text-body">
+      <div className="container-fluid flex-grow-1 overflow-auto p-2 p-md-3">
+        <div className="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+          <h1 className="h5 mb-0">Call</h1>
+          <div className="d-flex align-items-center gap-2 flex-wrap mw-100">
+            <button
+              type="button"
+              className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary rounded-pill"
+              aria-expanded={showDebugPanel}
+              onClick={() => {
+                setShowDebugPanel((prev) => !prev);
+                pushCallDebugEvent("debug_panel_toggle", {
+                  nextOpen: !showDebugPanel,
+                });
+              }}
+            >
+              {showDebugPanel ? "Hide Debug" : "Show Debug"}
+            </button>
+            <div className="small text-body-secondary" role="status">
+              {status === "ringing" && "Ringing..."}
+              {status === "connecting" && "Connecting..."}
+              {status === "in-call" && "Connected"}
+              {status === "ended" && "Call ended"}
+            </div>
+            {isGroupCall && isCurrentUserGroupAdmin && status === "in-call" && (
+              <GroupCallAdminMenu
+                isVisible
+                canMuteAll
+                busy={groupActionBusy}
+                onMuteAll={handleMuteAll}
+                participants={adminActionParticipants}
+                onAskUnmute={handleAskUnmute}
+              />
+            )}
           </div>
-          <GroupCallAdminMenu
-            isVisible={isGroupCall && isCurrentUserGroupAdmin}
-            canMuteAll={!groupActionBusy}
-            onMuteAll={handleMuteAll}
-            participants={adminActionParticipants}
-            onAskUnmute={handleAskUnmute}
-          />
+        </div>
+
+        {error && (
+          <div className="alert alert-danger d-flex align-items-center flex-wrap justify-content-between gap-2 text-break" role="alert">
+            <div>{error}</div>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-danger"
+              onClick={async () => {
+                try {
+                  await ensureMediaReady();
+                  setError("");
+                } catch {
+                  // ensureMediaReady reports the latest error in this alert.
+                }
+              }}
+            >
+              Retry media
+            </button>
+          </div>
+        )}
+
+        {showDebugPanel && (
+          <div className="border rounded-3 mb-3 bg-body-tertiary">
+            <div className="p-2 border-bottom d-flex align-items-center justify-content-between gap-2 flex-wrap">
+              <div className="fw-semibold small">Call Debug Snapshot</div>
+              <div className="d-flex flex-wrap gap-1">
+                <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary px-2" onClick={refreshDebugSnapshot}>
+                  Refresh
+                </button>
+                <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary px-2" onClick={copyDebugSnapshot}>
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary px-2"
+                  onClick={() => {
+                    setCallDebugEvents([]);
+                    pushCallDebugEvent("debug_events_cleared");
+                  }}
+                >
+                  Clear Events
+                </button>
+              </div>
+            </div>
+            <pre className="m-0 p-2 overflow-auto small" tabIndex={0} aria-label="Call debug snapshot">{debugSnapshotText || "{}"}</pre>
+          </div>
+        )}
+
+        <CallLayout
+          participants={participants}
+          localUserId={localUserId}
+          onToggleMuteForMe={(targetUserId) => {
+            if (!targetUserId || targetUserId === localUserId) return;
+            setMutedForMeByUserId((prev) => ({
+              ...prev,
+              [targetUserId]: !prev[targetUserId],
+            }));
+          }}
+          onToggleHideVideoForMe={(targetUserId) => {
+            if (!targetUserId || targetUserId === localUserId) return;
+            setHiddenVideoByUserId((prev) => ({
+              ...prev,
+              [targetUserId]: !prev[targetUserId],
+            }));
+          }}
+          onViewProfile={(targetUserId) => {
+            if (!targetUserId) return;
+            const profileKey = profileKeyByUserId[targetUserId] || targetUserId;
+            const url = `/app/profile/${encodeURIComponent(String(profileKey))}`;
+            const anchor = document.createElement("a");
+            anchor.href = url;
+            anchor.target = "_blank";
+            anchor.rel = "noopener noreferrer";
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+          }}
+          localVideoRef={localVideoRef}
+          remoteVideoRef={remoteVideoRef}
+          remoteAudioRef={remoteAudioRef}
+          isGroupCall={isGroupCall}
+          isGroupAdmin={isCurrentUserGroupAdmin}
+          onForceMuteParticipant={handleForceMuteParticipant}
+          onRemoveParticipant={handleRemoveParticipant}
+          bindGroupRemoteVideo={bindGroupRemoteVideo}
+          bindGroupRemoteAudio={bindGroupRemoteAudio}
+        />
+
+        <div className="mt-3 small text-body-secondary d-flex flex-wrap gap-2 text-break">
+          <div>Call ID: {callId || "unknown"}</div>
+          <div>Chat ID: {chatId || "unknown"}</div>
+          {debug && <div>Debug: {debug}</div>}
         </div>
       </div>
-
-      {error && (
-        <div className="call-error">
-          <div>{error}</div>
-          <button type="button" className="call-retry-btn" onClick={ensureMediaReady}>
-            Retry media
-          </button>
-        </div>
-      )}
-
-      {showDebugPanel && (
-        <div className="call-debug-panel">
-          <div className="call-debug-panel-head">
-            <div className="call-debug-panel-title">Call Debug Snapshot</div>
-            <div className="call-debug-panel-actions">
-              <button type="button" className="call-debug-btn" onClick={refreshDebugSnapshot}>
-                Refresh
-              </button>
-              <button type="button" className="call-debug-btn" onClick={copyDebugSnapshot}>
-                Copy
-              </button>
-              <button
-                type="button"
-                className="call-debug-btn"
-                onClick={() => {
-                  setCallDebugEvents([]);
-                  pushCallDebugEvent("debug_events_cleared");
-                }}
-              >
-                Clear Events
-              </button>
-            </div>
-          </div>
-          <pre className="call-debug-pre">{debugSnapshotText || "{}"}</pre>
-        </div>
-      )}
-
-      <CallLayout
-        participants={participants}
-        localUserId={localUserId}
-        localMuted={!localAudioEnabled}
-        localVideoOff={!localVideoEnabled}
+      <CallControls
+        isMuted={!localAudioEnabled}
+        isVideoOff={!localVideoEnabled}
         onToggleMute={toggleAudio}
         onToggleVideo={toggleVideo}
         onEndCall={() => endCall("ended")}
-        onToggleMuteForMe={(targetUserId) => {
-          if (!targetUserId || targetUserId === localUserId) return;
-          setMutedForMeByUserId((prev) => ({
-            ...prev,
-            [targetUserId]: !prev[targetUserId],
-          }));
-        }}
-        onToggleHideVideoForMe={(targetUserId) => {
-          if (!targetUserId || targetUserId === localUserId) return;
-          setHiddenVideoByUserId((prev) => ({
-            ...prev,
-            [targetUserId]: !prev[targetUserId],
-          }));
-        }}
-        onViewProfile={(targetUserId) => {
-          if (!targetUserId) return;
-          const profileKey = profileKeyByUserId[targetUserId] || targetUserId;
-          const url = `/app/profile/${encodeURIComponent(String(profileKey))}`;
-          const anchor = document.createElement("a");
-          anchor.href = url;
-          anchor.target = "_blank";
-          anchor.rel = "noopener noreferrer";
-          document.body.appendChild(anchor);
-          anchor.click();
-          anchor.remove();
-        }}
-        localVideoRef={localVideoRef}
-        remoteVideoRef={remoteVideoRef}
-        remoteAudioRef={remoteAudioRef}
-        controlsDisabled={status !== "in-call"}
-        isGroupCall={isGroupCall}
-        isGroupAdmin={isCurrentUserGroupAdmin}
-        onForceMuteParticipant={handleForceMuteParticipant}
-        onRemoveParticipant={handleRemoveParticipant}
-        bindGroupRemoteVideo={bindGroupRemoteVideo}
-        bindGroupRemoteAudio={bindGroupRemoteAudio}
+        disabled={status !== "in-call"}
       />
-
-      <div className="call-meta">
-        <div>Call ID: {callId || "unknown"}</div>
-        <div>Chat ID: {chatId || "unknown"}</div>
-        {debug && <div>Debug: {debug}</div>}
-      </div>
-    </div>
+    </main>
   );
 }
 
@@ -2265,4 +2285,3 @@ function emitWithAck(eventName, payload) {
     }
   });
 }
-

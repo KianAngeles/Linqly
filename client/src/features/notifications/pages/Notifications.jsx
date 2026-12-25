@@ -3,8 +3,7 @@ import { useNavigate } from "react-router-dom";
 import NotificationsList from "../components/NotificationsList";
 import { useAuth } from "../../../store/AuthContext";
 import { useNotificationsDropdownData } from "../hooks/useNotificationsDropdownData";
-import messengerIcon from "../../../assets/icons/sidebar-icons/messenger.png";
-import "./Notifications.css";
+import { useDarkMode } from "../../../shared/ui/theme";
 
 const FILTERS = ["all", "unread", "requests", "hangouts", "messages"];
 
@@ -57,6 +56,8 @@ export default function Notifications() {
   const { accessToken } = useAuth();
   const [activeFilter, setActiveFilter] = useState("all");
   const {
+    loadStatus,
+    unreadCount,
     sortedNotifications,
     notificationActionLoadingIds,
     handleNotificationRowClick,
@@ -93,10 +94,9 @@ export default function Notifications() {
     return buckets;
   }, [filteredNotifications]);
 
-  const unreadCount = useMemo(
-    () => sortedNotifications.filter((n) => n.isRead === false).length,
-    [sortedNotifications]
-  );
+  const dark = useDarkMode();
+  const primary = dark ? "btn btn-light" : "btn btn-dark";
+  const secondary = dark ? "btn btn-outline-light border-light" : "btn btn-outline-dark border-dark";
 
   const pendingActionsCount = useMemo(
     () =>
@@ -117,105 +117,79 @@ export default function Notifications() {
   );
 
   return (
-    <div className="notifications-page">
-      <div className="notifications-topbar">
-        <h3 className="notifications-title">Notifications</h3>
-        <div className="notifications-topbar-actions">
-          <button
-            type="button"
-            className="notifications-action-btn"
-            onClick={markAllRead}
-            disabled={sortedNotifications.length === 0}
-          >
+    <div className="col-12 col-xl-10 mx-auto px-2 px-sm-3 py-4 text-body">
+      <div className="d-flex flex-wrap align-items-center justify-content-between gap-3 mb-3">
+        <h3 className="fw-bold mb-0">Notifications</h3>
+        <div className="d-flex flex-wrap gap-2">
+          <button type="button" className={primary} onClick={markAllRead} disabled={!sortedNotifications.length}>
             Mark all as read
           </button>
-          <button
-            type="button"
-            className="notifications-action-btn notifications-action-btn-secondary"
-            onClick={clearRead}
-            disabled={sortedNotifications.length === 0}
-          >
+          <button type="button" className={secondary} onClick={clearRead} disabled={!sortedNotifications.length}>
             Clear read
           </button>
         </div>
       </div>
 
-      <div className="notifications-filters" role="tablist" aria-label="Notification filters">
-        {FILTERS.map((filterKey) => (
+      <div className="d-flex flex-wrap gap-2 mb-3" role="group" aria-label="Notification filters">
+        {FILTERS.map((key) => (
           <button
-            key={filterKey}
+            key={key}
             type="button"
-            role="tab"
-            aria-selected={activeFilter === filterKey}
-            className={`notifications-filter-chip ${
-              activeFilter === filterKey ? "is-active" : ""
-            }`}
-            onClick={() => setActiveFilter(filterKey)}
+            aria-pressed={activeFilter === key}
+            className={`${activeFilter === key ? primary : secondary} rounded-pill px-3 py-2`}
+            onClick={() => setActiveFilter(key)}
           >
-            {filterKey === "all"
-              ? "All"
-              : filterKey === "unread"
-                ? "Unread"
-                : filterKey === "requests"
-                  ? "Requests"
-                  : filterKey === "hangouts"
-                    ? "Hangouts"
-                    : "Messages"}
+            {key.charAt(0).toUpperCase() + key.slice(1)}
           </button>
         ))}
       </div>
 
-      <div className="notifications-layout">
-        <section className="notifications-main" aria-label="Notification list">
-          {filteredNotifications.length === 0 ? (
-            <div className="notifications-empty">
-              <img
-                src={messengerIcon}
-                alt=""
-                aria-hidden="true"
-                className="notifications-empty-icon"
-              />
-              <div className="notifications-empty-title">No updates yet</div>
-              <div className="notifications-empty-subtext">
-                Friend, hangout, and request updates will appear here.
+      <div className="row g-3">
+        {loadStatus === "ready" && (
+          <aside className="col-12 col-lg-3 order-lg-last" aria-label="Notification summary">
+            <div className="d-flex flex-wrap flex-lg-column gap-2">
+              <div className="border rounded-3 bg-body p-3 flex-grow-1">
+                <div className="small text-body-secondary">Unread</div>
+                <div className="fs-4 fw-semibold">{unreadCount}</div>
+              </div>
+              <div className="border rounded-3 bg-body p-3 flex-grow-1">
+                <div className="small text-body-secondary">Pending actions</div>
+                <div className="fs-4 fw-semibold">{pendingActionsCount}</div>
               </div>
             </div>
-          ) : (
-            <div className="notifications-groups">
-              {Object.entries(grouped).map(([label, items]) => {
-                if (!items.length) return null;
-                return (
-                  <div key={label} className="notifications-group">
-                    <div className="notifications-group-heading">{label}</div>
-                    <NotificationsList
-                      notifications={items}
-                      notificationActionLoadingIds={notificationActionLoadingIds}
-                      onRowClick={handleNotificationRowClick}
-                      onFriendRequestAction={handleFriendRequestAction}
-                      onHangoutJoinRequestAction={handleHangoutJoinRequestAction}
-                      onJoinGroupCall={handleJoinGroupCallFromNotification}
-                      onDismissNotification={dismissNotification}
-                      emptyText=""
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          </aside>
+        )}
+        <section className="col-12 col-lg-9" aria-label="Notification list">
+          <div className="border rounded-3 bg-body overflow-hidden">
+            {filteredNotifications.length === 0 ? (
+              <NotificationsList
+                loadStatus={loadStatus}
+                emptyText={
+                  <>
+                    <strong className="d-block text-body mb-1">No updates yet</strong>
+                    Friend, hangout, and request updates will appear here.
+                  </>
+                }
+              />
+            ) : (
+              Object.entries(grouped).map(([label, items]) => items.length > 0 && (
+                <div key={label}>
+                  <h4 className="fs-6 fw-semibold bg-body-tertiary px-3 py-2 mb-0">{label}</h4>
+                  <NotificationsList
+                    notifications={items}
+                    notificationActionLoadingIds={notificationActionLoadingIds}
+                    onRowClick={handleNotificationRowClick}
+                    onFriendRequestAction={handleFriendRequestAction}
+                    onHangoutJoinRequestAction={handleHangoutJoinRequestAction}
+                    onJoinGroupCall={handleJoinGroupCallFromNotification}
+                    onDismissNotification={dismissNotification}
+                  />
+                </div>
+              ))
+            )}
+          </div>
         </section>
-
-        <aside className="notifications-summary" aria-label="Notification summary">
-          <div className="notifications-summary-card">
-            <div className="notifications-summary-label">Unread</div>
-            <div className="notifications-summary-value">{unreadCount}</div>
-          </div>
-          <div className="notifications-summary-card">
-            <div className="notifications-summary-label">Pending actions</div>
-            <div className="notifications-summary-value">{pendingActionsCount}</div>
-          </div>
-        </aside>
       </div>
     </div>
   );
 }
-

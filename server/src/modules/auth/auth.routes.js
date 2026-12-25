@@ -14,7 +14,7 @@ const { resolveAvatar } = require("../../utils/avatar");
 const { normalizeUsername, isUsernameValid } = require("../../utils/username");
 const { normalizeLocationInput } = require("../../utils/location");
 
-const rateLimit = require("express-rate-limit"); 
+const rateLimit = require("express-rate-limit");
 const router = express.Router();
 
 const REFRESH_COOKIE_NAME = "refreshToken";

@@ -1,10 +1,12 @@
-﻿import { useEffect, useRef, useState } from "react";
+﻿import { Fragment, useEffect, useEffectEvent, useId, useRef } from "react";
+import { MessageAvatar } from "./MessageList";
+import { useDarkMode } from "../../../../../shared/ui/theme.js";
 import CallLogMessage from "./CallLogMessage";
 import GroupOngoingCallMessage from "../../../../calls/components/GroupOngoingCallMessage.jsx";
 import GroupCallEndedMessage from "../../../../calls/components/GroupCallEndedMessage.jsx";
 import { GROUP_CALLS_ENABLED } from "../../../../../shared/constants/featureFlags.js";
 
-function ActionIcon({ type, className = "" }) {
+function ActionIcon({ type }) {
   if (type === "reply") {
     return (
       <svg
@@ -12,7 +14,7 @@ function ActionIcon({ type, className = "" }) {
         width="16"
         height="16"
         aria-hidden="true"
-        className={`msg-action-icon ${className}`.trim()}
+        className="d-block"
       >
         <path
           fill="none"
@@ -32,7 +34,7 @@ function ActionIcon({ type, className = "" }) {
         width="16"
         height="16"
         aria-hidden="true"
-        className={`msg-action-icon ${className}`.trim()}
+        className="d-block"
       >
         <circle
           cx="8"
@@ -61,7 +63,7 @@ function ActionIcon({ type, className = "" }) {
       width="16"
       height="16"
       aria-hidden="true"
-      className={`msg-action-icon ${className}`.trim()}
+      className="d-block"
     >
       <circle cx="8" cy="3.2" r="1.35" fill="currentColor" />
       <circle cx="8" cy="8" r="1.35" fill="currentColor" />
@@ -69,398 +71,221 @@ function ActionIcon({ type, className = "" }) {
     </svg>
   );
 }
+
+function formatBytes(bytes) {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const value = bytes / Math.pow(1024, idx);
+  return `${value.toFixed(value >= 10 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+function MessageText({ message, renderMessageText }) {
+  const lines = String(message.text || "").split("\n");
+  return lines.map((line, index) => (
+    <Fragment key={index}>
+      {index > 0 && <br />}
+      {renderMessageText({ ...message, text: line })}
+    </Fragment>
+  ));
+}
+
 export default function MessageItem({
-  message,
-  isMine,
-  showName,
-  showAvatar,
-  senderAvatar,
-  sameSenderPrev,
-  onReplyToggle,
-  onReactToggle,
-  onMoreToggle,
-  onUnsend,
-  onDeleteForMe,
-  onDownloadFile,
-  showPicker,
-  showMoreMenu,
-  canUnsend,
-  canDeleteForMe,
-  emojiOptions,
-  reactedEmojis,
-  onEmojiPick,
-  renderMessageText,
-  reactions,
-  seenIndicator,
-  onImageClick,
-  onCallBack,
-  ongoingGroupCallState,
-  onJoinGroupCall,
+  message, isMine, showName, showAvatar, senderAvatar, sameSenderPrev,
+  onReplyToggle, onReactToggle, onMoreToggle, onUnsend, onDeleteForMe,
+  onDownloadFile, showPicker, showMoreMenu, canUnsend, canDeleteForMe,
+  emojiOptions, reactedEmojis, onEmojiPick, renderMessageText, reactions,
+  seenIndicator, onImageClick, onCallBack, ongoingGroupCallState, onJoinGroupCall,
+  onReplyJump,
 }) {
-  const [showTimestamp, setShowTimestamp] = useState(false);
-  const hoverTimerRef = useRef(null);
+  const actions = useRef(null);
+  const popup = useRef(null);
+  const reactTrigger = useRef(null);
+  const moreTrigger = useRef(null);
+  const popupId = useId();
+  const isCallLog = message.type === "call_log";
+  const menuOpen = !isCallLog && (showPicker || (showMoreMenu && (canUnsend || canDeleteForMe)));
+  const dark = useDarkMode();
+
+  const dismiss = useEffectEvent(() => {
+    if (showPicker) onReactToggle();
+    else if (showMoreMenu) onMoreToggle();
+  });
 
   useEffect(() => {
-    return () => {
-      if (hoverTimerRef.current) {
-        clearTimeout(hoverTimerRef.current);
-      }
+    if (!menuOpen) return;
+    popup.current?.querySelector("button")?.focus();
+    const outside = (event) => {
+      if (!actions.current?.contains(event.target) && !popup.current?.contains(event.target)) dismiss();
     };
-  }, []);
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [menuOpen, showPicker]);
 
-  const formatBytes = (bytes) => {
-    if (!bytes) return "0 B";
-    const units = ["B", "KB", "MB", "GB"];
-    const idx = Math.min(
-      units.length - 1,
-      Math.floor(Math.log(bytes) / Math.log(1024))
-    );
-    const value = bytes / Math.pow(1024, idx);
-    return `${value.toFixed(value >= 10 || idx === 0 ? 0 : 1)} ${units[idx]}`;
-  };
-  const isPending = Boolean(message.pending);
-  const isCallLog = message.type === "call_log";
-  const hasReactions = Boolean(reactions);
-  const senderAvatarFallbackLabel =
-    message.sender?.username || message.displayName || "?";
-  const timestampSource = message.createdAt || message.sentAt || message.updatedAt;
-  const formattedTimestamp = timestampSource
-    ? new Date(timestampSource).toLocaleString()
-    : "";
-  const isEmojiOnlyText = (() => {
-    const text = String(message.text || "").trim();
-    if (!text) return false;
-    const emojiLike = /^[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Emoji}\uFE0F\u200D\s]+$/u;
-    if (!emojiLike.test(text)) return false;
-    return /[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Emoji}]/u.test(text);
-  })();
+  const restoreFocus = () => (showPicker ? reactTrigger : moreTrigger).current?.focus({ preventScroll: true });
+  const stamp = new Date(message.createdAt || message.sentAt || message.updatedAt || NaN);
+  const hasTime = Number.isFinite(stamp.getTime());
+  const senderName = message.displayName || message.sender?.username || "Unknown";
+  const preview = message.replyPreview?.text;
+  const text = String(message.text || "").trim();
+  const onlyEmoji = /^\p{Extended_Pictographic}[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D\s]*$/u.test(text);
+  const bubbleClass = message.isDeletedMessage
+    ? "bg-body-tertiary text-body-secondary fst-italic"
+    : isMine ? (dark ? "bg-body-secondary text-body" : "text-bg-dark") : "bg-body-tertiary text-body";
+  const actionClass = "btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary p-1 d-inline-flex align-items-center";
 
-  const handleMouseEnter = () => {
-    if (!formattedTimestamp) return;
-    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-    hoverTimerRef.current = setTimeout(() => {
-      setShowTimestamp(true);
-    }, 1000);
-  };
-
-  const handleMouseLeave = () => {
-    if (hoverTimerRef.current) {
-      clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
+  function renderContent() {
+    if (message.type === "image" && message.imageUrl) {
+      const image = <img src={message.imageUrl} alt="Shared image" width="240" height="180" className="mw-100 object-fit-contain rounded-3" />;
+      return onImageClick ? (
+        <button type="button" className="focus-ring focus-ring-secondary btn p-0 mw-100" onClick={() => onImageClick(message)} aria-label="Open shared image">{image}</button>
+      ) : (
+        <a href={message.imageUrl} target="_blank" rel="noreferrer" className="mw-100">{image}</a>
+      );
     }
-    setShowTimestamp(false);
-  };
+    if (message.type === "video" && message.fileUrl) {
+      return (
+        <video width="280" className="mw-100 rounded-3" controls preload="metadata">
+          <source src={message.fileUrl} type={message.fileType || "video/mp4"} />
+          Your browser does not support the video tag.
+        </video>
+      );
+    }
+    if (message.type === "audio" && message.fileUrl) {
+      return <audio className="mw-100" controls src={message.fileUrl} />;
+    }
+    if (message.type === "file" && message.fileUrl) {
+      return (
+        <button type="button" className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary text-start text-wrap text-break mw-100" onClick={onDownloadFile} disabled={message.pending}>
+          <span className="d-block fw-semibold">{message.fileName || "File"}</span>
+          <span className="d-block small text-body-secondary">{formatBytes(message.fileSize || 0)}</span>
+        </button>
+      );
+    }
+    if (isCallLog && (message.meta?.scope !== "group" || GROUP_CALLS_ENABLED)) {
+      if (message.meta?.scope === "group" && message.meta?.status === "ongoing") {
+        const current = ongoingGroupCallState?.callId &&
+          String(ongoingGroupCallState.callId) === String(message.meta.callId)
+          ? ongoingGroupCallState
+          : null;
+        const liveNames = current?.participants?.map((participant) => participant.name).filter(Boolean);
+        return (
+          <GroupOngoingCallMessage
+            startedByName={current?.startedByName || message.meta.startedByName}
+            participantCount={current?.participantCount ?? message.meta.participantCount}
+            participantNames={liveNames?.length ? liveNames : current?.participantNames || message.meta.participantNames}
+            createdAt={message.createdAt}
+            onJoin={onJoinGroupCall}
+            canJoin={Boolean(current && onJoinGroupCall)}
+            isRinging={Boolean(current && !current.joinedUserIds?.includes(String(current.currentUserId)))}
+          />
+        );
+      }
+      if (message.meta?.scope === "group" && message.meta?.status === "ended") {
+        return (
+          <GroupCallEndedMessage
+            endedByName={message.meta?.endedByName || "Unknown"}
+            endedAt={message.meta?.endedAt || message.createdAt}
+            durationSec={message.meta?.durationSec || 0}
+          />
+        );
+      }
+      return (
+        <CallLogMessage
+          status={message.meta?.callStatus}
+          durationSec={message.meta?.durationSec || 0}
+          createdAt={message.createdAt}
+          onCallBack={onCallBack}
+        />
+      );
+    }
+    return (
+      <div className={`rounded-3 px-2 py-1 mw-100 text-break ${onlyEmoji && !message.isDeletedMessage ? "fs-2" : bubbleClass}`}>
+        <MessageText message={message} renderMessageText={renderMessageText} />
+      </div>
+    );
+  }
 
   return (
-    <div className={`message-item ${hasReactions ? "has-reactions" : ""}`}>
-      <div
-        className={`message-row ${
-          sameSenderPrev ? "msg-continue" : "msg-start"
-        } d-flex align-items-end ${
-          isMine ? "justify-content-end" : "justify-content-start"
-        }`}
-      >
-        {!isMine && (
-          <div className="me-2 d-flex align-items-end" style={{ width: 38 }}>
-            {showAvatar &&
-              (senderAvatar ? (
-                <img
-                  src={senderAvatar}
-                  alt={senderAvatarFallbackLabel}
-                  width={38}
-                  height={38}
-                  className="msg-avatar-img"
-                  style={{ borderRadius: "50%", objectFit: "cover" }}
-                />
-              ) : (
-                <div className="msg-avatar-fallback">
-                  {String(senderAvatarFallbackLabel)
-                    .charAt(0)
-                    .toUpperCase()}
-                </div>
-              ))}
-          </div>
-        )}
+    <div className={sameSenderPrev ? "pb-1" : "pt-1 pb-1"}>
+      <div className={`d-flex align-items-start gap-2 ${isMine ? "justify-content-end" : ""}`}>
+        {!isMine && <MessageAvatar src={senderAvatar} name={senderName} visible={showAvatar} />}
         <div
-          className={`msg-wrap position-relative ${isMine ? "mine" : "theirs"}`}
-          onMouseEnter={handleMouseEnter}
-          onMouseLeave={handleMouseLeave}
+          className={`col-10 d-flex flex-column gap-1 ${isMine ? "align-items-end" : "align-items-start"}`}
+          onKeyDown={(event) => {
+            if (!menuOpen || event.key !== "Escape") return;
+            event.stopPropagation();
+            if (showPicker) onReactToggle();
+            else onMoreToggle();
+            restoreFocus();
+          }}
         >
-          {/* name */}
-          {showName && (
-            <div className="small text-muted mb-1">
-              {isMine ? "You" : message.displayName || message.sender?.username || "Unknown"}
-            </div>
-          )}
-
-          {/* Reply preview */}
-          {message.replyPreview?.text && (
-            <div className="small text-muted border-start ps-2 mb-1">
-              Replying to <b>{message.replyPreview.senderUsername}</b>: {" "}
-              {message.replyPreview.text}
-            </div>
-          )}
-
-          <div className="msg-bubble-wrap">
-            {message.type === "image" && message.imageUrl ? (
-              <div className="msg-media-wrap">
-                <img
-                  src={message.imageUrl}
-                  alt="Shared"
-                  className="msg-image"
-                  onClick={() => onImageClick?.(message)}
-                />
-              </div>
-            ) : message.type === "video" && message.fileUrl ? (
-              <div className="msg-media-wrap">
-                <video className="msg-video" controls preload="metadata">
-                  <source
-                    src={message.fileUrl}
-                    type={message.fileType || "video/mp4"}
-                  />
-                  Your browser does not support the video tag.
-                </video>
-              </div>
-            ) : message.type === "audio" && message.fileUrl ? (
-              <div className="msg-media-wrap">
-                <audio className="msg-audio" controls src={message.fileUrl} />
-              </div>
-            ) : message.type === "file" && message.fileUrl ? (
-              <div className="msg-media-wrap">
-                <button
-                  type="button"
-                  className="msg-file"
-                  onClick={onDownloadFile}
-                  disabled={isPending}
-                >
-                  <span className="msg-file-name">
-                    {message.fileName || "File"}
-                  </span>
-                  <span className="msg-file-size">
-                    {formatBytes(message.fileSize || 0)}
-                  </span>
+          {showName && <div className="small text-body-secondary text-break mw-100">{isMine ? "You" : senderName}</div>}
+          {preview && (
+            <div className="border-start border-2 ps-2 small text-body-secondary text-break mw-100">
+              {onReplyJump ? (
+                <button type="button" className="btn btn-link text-body text-start text-wrap text-break small p-0" onClick={onReplyJump}>
+                  Replying to <strong>{message.replyPreview.senderUsername}</strong>: {preview}
                 </button>
-              </div>
-            ) : message.type === "text" ? (
-              isEmojiOnlyText && !message.isDeletedMessage ? (
-                <div className="msg-emoji-only">
-                  {renderMessageText(message)}
-                </div>
               ) : (
-                <div
-                  className={`msg-bubble ${
-                    message.isDeletedMessage
-                      ? "msg-bubble-deleted"
-                      : isMine
-                      ? "bg-primary text-white"
-                      : "msg-bubble-other"
-                  }`}
-                >
-                  {renderMessageText(message)}
-                </div>
-              )
-            ) : message.type === "call_log" ? (
-              message.meta?.scope === "group" && !GROUP_CALLS_ENABLED ? (
-                <div
-                  className={`msg-bubble ${
-                    isMine ? "bg-primary text-white" : "msg-bubble-other"
-                  }`}
-                >
-                  {renderMessageText(message)}
-                </div>
-              ) : message.meta?.scope === "group" && message.meta?.status === "ongoing" ? (
-                <GroupOngoingCallMessage
-                  startedByName={
-                    ongoingGroupCallState?.startedByName ||
-                    message.meta?.startedByName ||
-                    "Unknown"
-                  }
-                  participantCount={
-                    ongoingGroupCallState?.participantCount ??
-                    message.meta?.participantCount ??
-                    0
-                  }
-                  participantNames={
-                    ongoingGroupCallState?.participants?.map((p) => p.name).filter(Boolean) ||
-                    message.meta?.participantNames ||
-                    []
-                  }
-                  createdAt={message.createdAt}
-                  onJoin={onJoinGroupCall}
-                  canJoin={
-                    Boolean(onJoinGroupCall) &&
-                    Boolean(ongoingGroupCallState?.callId) &&
-                    String(ongoingGroupCallState.callId) ===
-                      String(message.meta?.callId || "")
-                  }
-                  isRinging={
-                    Boolean(ongoingGroupCallState?.callId) &&
-                    String(ongoingGroupCallState.callId) ===
-                      String(message.meta?.callId || "") &&
-                    !(ongoingGroupCallState?.joinedUserIds || []).includes(
-                      String(ongoingGroupCallState?.currentUserId || "")
-                    )
-                  }
-                />
-              ) : message.meta?.scope === "group" && message.meta?.status === "ended" ? (
-                <GroupCallEndedMessage
-                  endedByName={message.meta?.endedByName || "Unknown"}
-                  endedAt={message.meta?.endedAt || message.createdAt}
-                  durationSec={message.meta?.durationSec || 0}
-                />
-              ) : (
-                <CallLogMessage
-                  status={message.meta?.callStatus}
-                  callType={message.meta?.callType || "audio"}
-                  durationSec={message.meta?.durationSec || 0}
-                  createdAt={message.createdAt}
-                  onCallBack={onCallBack}
-                />
-              )
-            ) : (
-              <div
-                className={`msg-bubble ${
-                  message.isDeletedMessage
-                    ? "msg-bubble-deleted"
-                    : isMine
-                    ? "bg-primary text-white"
-                    : "msg-bubble-other"
-                }`}
-              >
-                {renderMessageText(message)}
-              </div>
+                <>Replying to <strong>{message.replyPreview.senderUsername}</strong>: {preview}</>
+              )}
+            </div>
+          )}
+          {renderContent()}
+          <div className={`d-flex flex-wrap align-items-center gap-2 mw-100 ${isMine ? "justify-content-end" : ""}`}>
+            {reactions}
+            {hasTime && (
+              <time className="small text-body-secondary" dateTime={stamp.toISOString()} title={stamp.toLocaleString()}>
+                {stamp.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+              </time>
             )}
-            {isPending && (
-              <div className="msg-pending-label">Sending...</div>
-            )}
-            {formattedTimestamp && showTimestamp && (
-              <div
-                className={`msg-timestamp-bubble ${
-                  isMine ? "msg-timestamp-right" : "msg-timestamp-left"
-                }`}
-              >
-                {formattedTimestamp}
-              </div>
-            )}
-            {reactions && (
-              <div className={`msg-reaction-corner ${isMine ? "mine" : "theirs"}`}>
-                {reactions}
-              </div>
-            )}
-
+            {message.pending && <span className="small text-body-secondary">Sending…</span>}
             {!isCallLog && (
-              <div
-                className={`msg-actions ${isMine ? "actions-left" : "actions-right"}`}
-              >
-                {isMine ? (
-                  <>
-                    <button
-                      type="button"
-                      className="msg-icon-btn"
-                      title="More"
-                      data-more-toggle="true"
-                      onClick={onMoreToggle}
-                    >
-                      <ActionIcon type="more" className="msg-more-icon" />
-                    </button>
-                    <button
-                      type="button"
-                      className="msg-icon-btn"
-                      title="React"
-                      data-react-toggle="true"
-                      onClick={onReactToggle}
-                    >
-                      <ActionIcon type="react" />
-                    </button>
-                    <button
-                      type="button"
-                      className="msg-icon-btn"
-                      title="Reply"
-                      onClick={onReplyToggle}
-                    >
-                      <ActionIcon type="reply" />
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="msg-icon-btn"
-                      title="Reply"
-                      onClick={onReplyToggle}
-                    >
-                      <ActionIcon type="reply" />
-                    </button>
-                    <button
-                      type="button"
-                      className="msg-icon-btn"
-                      title="React"
-                      data-react-toggle="true"
-                      onClick={onReactToggle}
-                    >
-                      <ActionIcon type="react" />
-                    </button>
-                    <button
-                      type="button"
-                      className="msg-icon-btn"
-                      title="More"
-                      data-more-toggle="true"
-                      onClick={onMoreToggle}
-                    >
-                      <ActionIcon type="more" className="msg-more-icon" />
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-
-            {/* emoji picker (only opens when emoji icon clicked) */}
-            {showPicker && !isCallLog && (
-              <div
-                className={`msg-react-picker ${
-                  isMine ? "picker-left" : "picker-right"
-                }`}
-              >
-                {emojiOptions.map((emo) => {
-                  const myReacted = reactedEmojis.has(emo);
-
-                  return (
-                    <button
-                      key={emo}
-                      type="button"
-                      className={`msg-react-btn ${myReacted ? "reacted" : ""}`}
-                      onClick={() => onEmojiPick(emo)}
-                    >
-                      {emo}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {showMoreMenu && !isCallLog && (canUnsend || canDeleteForMe) && (
-              <div className={`msg-more-menu ${isMine ? "menu-left" : "menu-right"}`}>
-                {canUnsend && (
-                  <button type="button" onClick={onUnsend}>
-                    Unsend
-                  </button>
-                )}
-                {canDeleteForMe && (
-                  <button type="button" onClick={onDeleteForMe}>
-                    Delete for me
+              <div ref={actions} className="d-inline-flex align-items-center gap-1" role="group" aria-label="Message actions">
+                <button type="button" className={actionClass} aria-label="Reply" title="Reply" onClick={onReplyToggle}>
+                  <ActionIcon type="reply" />
+                </button>
+                <button ref={reactTrigger} type="button" className={actionClass} aria-label="React" title="React" aria-expanded={Boolean(showPicker)} aria-controls={showPicker ? popupId : undefined} onClick={onReactToggle}>
+                  <ActionIcon type="react" />
+                </button>
+                {(canUnsend || canDeleteForMe) && (
+                  <button ref={moreTrigger} type="button" className={actionClass} aria-label="More message actions" title="More" aria-expanded={Boolean(showMoreMenu)} aria-controls={showMoreMenu ? popupId : undefined} onClick={onMoreToggle}>
+                    <ActionIcon type="more" />
                   </button>
                 )}
               </div>
             )}
           </div>
+          {menuOpen && (
+            <div
+              ref={popup}
+              id={popupId}
+              className="d-flex flex-wrap gap-1 border rounded-3 bg-body p-1 mw-100"
+              role="group"
+              aria-label={showPicker ? "Choose a reaction" : "More message actions"}
+            >
+              {showPicker ? emojiOptions.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className={`btn btn-sm text-body p-1 border border-secondary focus-ring focus-ring-secondary ${reactedEmojis.has(emoji) ? "bg-body-secondary" : ""}`}
+                  aria-pressed={reactedEmojis.has(emoji)}
+                  onClick={() => { restoreFocus(); onEmojiPick(emoji); }}
+                >
+                  {emoji}
+                </button>
+              )) : (
+                <>
+                  {canUnsend && <button type="button" className="btn btn-sm btn-outline-danger text-wrap" onClick={() => { restoreFocus(); onMoreToggle(); onUnsend(); }}>Unsend</button>}
+                  {canDeleteForMe && <button type="button" className="btn btn-sm btn-outline-danger text-wrap" onClick={() => { restoreFocus(); onMoreToggle(); onDeleteForMe(); }}>Delete for me</button>}
+                </>
+              )}
+            </div>
+          )}
         </div>
       </div>
-      {seenIndicator && (
-        <div className={`msg-seen ${isMine ? "msg-seen-mine" : "msg-seen-theirs"}`}>
-          {seenIndicator}
-        </div>
-      )}
+      {seenIndicator && <div className="d-flex justify-content-end mt-1 pe-1">{seenIndicator}</div>}
     </div>
   );
 }
-

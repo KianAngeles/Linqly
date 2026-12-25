@@ -4,7 +4,6 @@ export default function useMentionsAndEmoji({ selectedChatMembers }) {
   const [text, setText] = useState("");
   const [showMentions, setShowMentions] = useState(false);
   const [mentionQuery, setMentionQuery] = useState("");
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
 
   const mentionCandidates = useMemo(() => {
     const members = selectedChatMembers || [];
@@ -15,17 +14,18 @@ export default function useMentionsAndEmoji({ selectedChatMembers }) {
     });
   }, [selectedChatMembers, mentionQuery]);
 
-  function onChangeText(value) {
+  function onChangeText(value, cursor = value.length) {
     setText(value);
 
-    const at = value.lastIndexOf("@");
+    const prefix = value.slice(0, cursor);
+    const at = prefix.lastIndexOf("@");
     if (at === -1) {
       setShowMentions(false);
       setMentionQuery("");
       return;
     }
 
-    const after = value.slice(at + 1);
+    const after = prefix.slice(at + 1);
     if (!/^[a-zA-Z0-9_]*$/.test(after)) {
       setShowMentions(false);
       setMentionQuery("");
@@ -36,23 +36,14 @@ export default function useMentionsAndEmoji({ selectedChatMembers }) {
     setShowMentions(true);
   }
 
-  function insertMention(username) {
-    if (!text.includes("@")) return;
-    const next = text.replace(/@[\w]*$/, `@${username} `);
+  function insertMention(username, cursor = text.length) {
+    const prefix = text.slice(0, cursor);
+    if (!/@\w*$/.test(prefix)) return;
+    const next = prefix.replace(/@\w*$/, `@${username} `) + text.slice(cursor);
     setText(next);
     setShowMentions(false);
     setMentionQuery("");
   }
-
-  function insertEmoji(emoji) {
-    if (!emoji?.native) return;
-    setText((prev) => `${prev}${emoji.native}`);
-  }
-
-  function handleToggleEmojiPicker() {
-    setShowEmojiPicker((v) => !v);
-  }
-
   return {
     text,
     setText,
@@ -60,12 +51,8 @@ export default function useMentionsAndEmoji({ selectedChatMembers }) {
     setShowMentions,
     mentionQuery,
     setMentionQuery,
-    showEmojiPicker,
-    setShowEmojiPicker,
     mentionCandidates,
     onChangeText,
     insertMention,
-    insertEmoji,
-    handleToggleEmojiPicker,
   };
 }

@@ -7,7 +7,7 @@ export default function HangoutsMapHeader({ user, onBack, onLogout }) {
         <div className="text-muted small">Welcome, {user?.username}</div>
       </div>
       <div className="d-flex gap-2">
-        <button type="button" className="btn btn-outline-secondary" onClick={onBack}>
+        <button type="button" className="btn border border-secondary text-body focus-ring focus-ring-secondary" onClick={onBack}>
           Back
         </button>
         <button type="button" className="btn btn-outline-danger" onClick={onLogout}>

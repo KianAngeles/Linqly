@@ -1,100 +1,72 @@
-﻿import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import bootstrap from "bootstrap/dist/js/bootstrap.bundle.min.js";
 
 export default function ParticipantMoreMenu({
-  open,
-  onClose,
+  name,
   isMutedForMe,
   isVideoHiddenForMe,
   onToggleMuteForMe,
   onToggleHideVideoForMe,
   onViewProfile,
-  showAdminActions = false,
-  canForceMute = false,
-  canRemoveFromCall = false,
+  showAdminActions,
+  canForceMute,
+  canRemoveFromCall,
   onForceMute,
   onRemoveFromCall,
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (event) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-    document.addEventListener("keydown", handleKey);
-    return () => document.removeEventListener("keydown", handleKey);
-  }, [open, onClose]);
+  const toggle = useRef(null);
 
-  if (!open) return null;
+  useEffect(() => {
+    const dropdown = bootstrap.Dropdown.getOrCreateInstance(toggle.current, {
+      popperConfig: {
+        strategy: "fixed",
+        modifiers: [{ name: "preventOverflow", options: { altAxis: true, tether: false, padding: 8 } }],
+      },
+    });
+    return () => dropdown.dispose();
+  }, []);
+
+  function select(event) {
+    if (!event.target.closest("button")) return;
+    bootstrap.Dropdown.getInstance(toggle.current)?.hide();
+    toggle.current.focus({ preventScroll: true });
+  }
 
   return (
-    <div className="call-more-menu" role="menu">
+    <div className="dropdown ms-auto">
       <button
+        ref={toggle}
         type="button"
-        className={`call-more-item ${isMutedForMe ? "is-active" : ""}`}
-        role="menuitem"
-        onClick={() => {
-          onToggleMuteForMe();
-          onClose();
-        }}
+        className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary px-2"
+        data-bs-toggle="dropdown"
+        aria-expanded="false"
+        aria-label={`More options for ${name}`}
       >
-        {isMutedForMe ? "Unmute for me" : "Mute for me"}
-        {isMutedForMe && <span className="call-more-check">v</span>}
+        <span aria-hidden="true">?</span>
       </button>
-      <button
-        type="button"
-        className={`call-more-item ${isVideoHiddenForMe ? "is-active" : ""}`}
-        role="menuitem"
-        onClick={() => {
-          onToggleHideVideoForMe();
-          onClose();
-        }}
-      >
-        {isVideoHiddenForMe ? "Show video" : "Hide video for me"}
-        {isVideoHiddenForMe && <span className="call-more-check">v</span>}
-      </button>
-      <div className="call-more-divider" />
-      <button
-        type="button"
-        className="call-more-item"
-        role="menuitem"
-        onClick={() => {
-          onViewProfile();
-          onClose();
-        }}
-      >
-        View profile
-      </button>
-      {showAdminActions && (
-        <>
-          <div className="call-more-divider" />
-          <button
-            type="button"
-            className="call-more-item"
-            role="menuitem"
-            onClick={() => {
-              onForceMute?.();
-              onClose();
-            }}
-            disabled={!canForceMute}
-          >
-            Mute participant
-          </button>
-          <button
-            type="button"
-            className="call-more-item"
-            role="menuitem"
-            onClick={() => {
-              onRemoveFromCall?.();
-              onClose();
-            }}
-            disabled={!canRemoveFromCall}
-          >
-            Remove from call
-          </button>
-        </>
-      )}
+      <div className="dropdown-menu dropdown-menu-end shadow-sm" role="menu" onClickCapture={select}>
+        <button type="button" className="dropdown-item" role="menuitem" onClick={onToggleMuteForMe}>
+          {isMutedForMe ? "Unmute for me" : "Mute for me"}
+        </button>
+        <button type="button" className="dropdown-item" role="menuitem" onClick={onToggleHideVideoForMe}>
+          {isVideoHiddenForMe ? "Show video" : "Hide video for me"}
+        </button>
+        <hr className="dropdown-divider" />
+        <button type="button" className="dropdown-item" role="menuitem" onClick={onViewProfile}>
+          View profile
+        </button>
+        {showAdminActions && (
+          <>
+            <hr className="dropdown-divider" />
+            <button type="button" className="dropdown-item" role="menuitem" disabled={!canForceMute} onClick={onForceMute}>
+              Mute participant
+            </button>
+            <button type="button" className="dropdown-item text-danger" role="menuitem" disabled={!canRemoveFromCall} onClick={onRemoveFromCall}>
+              Remove from call
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }
-

@@ -1,6 +1,5 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
-import headerMoreIcon from "../../../../assets/icons/more.png";
-import backIcon from "../../../../assets/icons/back.png";
+import { useEffect, useRef } from "react";
+import bootstrap from "bootstrap/dist/js/bootstrap.bundle.min.js";
 
 const MODE_TITLES = {
   chats: "Chats",
@@ -8,85 +7,69 @@ const MODE_TITLES = {
   requests: "Message Requests",
 };
 
-export default function ChatSidebarHeader({ mode, onModeChange, hasRequests = false }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef(null);
-  const title = useMemo(() => MODE_TITLES[mode] || MODE_TITLES.chats, [mode]);
+export default function ChatSidebarHeader({ mode, onModeChange, requestCount }) {
+  const menuButton = useRef(null);
+  const focusOnModeChange = useRef(false);
+  const isChats = mode === "chats";
 
   useEffect(() => {
-    if (!menuOpen) return undefined;
-    const onOutsideClick = (event) => {
-      if (!menuRef.current?.contains(event.target)) {
-        setMenuOpen(false);
-      }
-    };
-    const onEscape = (event) => {
-      if (event.key === "Escape") {
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onOutsideClick);
-    document.addEventListener("keydown", onEscape);
-    return () => {
-      document.removeEventListener("mousedown", onOutsideClick);
-      document.removeEventListener("keydown", onEscape);
-    };
-  }, [menuOpen]);
+    const toggle = menuButton.current;
+    if (focusOnModeChange.current) {
+      focusOnModeChange.current = false;
+      toggle.focus();
+    }
+    return () => bootstrap.Dropdown.getInstance(toggle)?.dispose();
+  }, [isChats]);
 
-  const handleSelect = (nextMode) => {
+  function selectMode(nextMode) {
+    const toggle = menuButton.current;
+    bootstrap.Dropdown.getInstance(toggle)?.hide();
+    focusOnModeChange.current = true;
     onModeChange(nextMode);
-    setMenuOpen(false);
-  };
-
-  const isAltMode = mode === "archive" || mode === "requests";
+  }
 
   return (
-    <div className="d-flex align-items-center justify-content-between mb-2 chat-sidebar-header-row">
-      <div className="fw-bold chat-sidebar-title">{title}</div>
-      <div className="dropdown chat-sidebar-header-menu" ref={menuRef}>
-        <button
-          type="button"
-          className={`chat-more-btn ${hasRequests ? "has-requests" : ""}`}
-          aria-label={isAltMode ? "Back to chats" : "Open chat sidebar menu"}
-          aria-haspopup={isAltMode ? undefined : "true"}
-          aria-expanded={isAltMode ? undefined : menuOpen}
-          onClick={() => {
-            if (isAltMode) {
-              onModeChange("chats");
-            } else {
-              setMenuOpen((prev) => !prev);
-            }
-          }}
-        >
-          <img src={isAltMode ? backIcon : headerMoreIcon} alt="" width={18} height={18} />
-        </button>
-        {!isAltMode && (
-          <div
-            className={`dropdown-menu dropdown-menu-end sidebar-header-dropdown-menu ${
-              menuOpen ? "show" : ""
-            }`}
-            role="menu"
+    <header className="d-flex align-items-center justify-content-between gap-2">
+      <h1 className="h5 mb-0 text-break">{MODE_TITLES[mode]}</h1>
+      <div className="dropdown flex-shrink-0">
+        {isChats ? (
+          <>
+            <button
+              ref={menuButton}
+              type="button"
+              className="btn border border-secondary text-body focus-ring focus-ring-secondary btn-sm px-2"
+              aria-label={requestCount ? `Open chat sidebar menu (${requestCount} message requests)` : "Open chat sidebar menu"}
+              data-bs-toggle="dropdown"
+              aria-expanded="false"
+            >
+              <span aria-hidden="true">…</span>
+              {requestCount > 0 && <span className="badge text-bg-secondary ms-1">{requestCount}</span>}
+            </button>
+            <ul className="dropdown-menu dropdown-menu-end shadow-sm">
+              <li>
+                <button type="button" className="dropdown-item" onClick={() => selectMode("archive")}>
+                  Archive
+                </button>
+              </li>
+              <li>
+                <button type="button" className="dropdown-item" onClick={() => selectMode("requests")}>
+                  Message Requests
+                </button>
+              </li>
+            </ul>
+          </>
+        ) : (
+          <button
+            ref={menuButton}
+            type="button"
+            className="btn border border-secondary text-body focus-ring focus-ring-secondary btn-sm px-2"
+            aria-label="Back to chats"
+            onClick={() => selectMode("chats")}
           >
-            <button
-              type="button"
-              className="dropdown-item"
-              role="menuitem"
-              onClick={() => handleSelect("archive")}
-            >
-              Archive
-            </button>
-            <button
-              type="button"
-              className="dropdown-item"
-              role="menuitem"
-              onClick={() => handleSelect("requests")}
-            >
-              Message Requests
-            </button>
-          </div>
+            <span aria-hidden="true">←</span>
+          </button>
         )}
       </div>
-    </div>
+    </header>
   );
 }
-

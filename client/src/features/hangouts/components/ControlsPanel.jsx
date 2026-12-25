@@ -1,7 +1,8 @@
+import LocationSwitch from "./LocationSwitch";
+import { useId } from "react";
 import RadiusControls from "./RadiusControls";
 
 export default function ControlsPanel({
-  className = "",
   radiusMeters,
   onChangeRadius,
   shareAllEnabled,
@@ -21,32 +22,23 @@ export default function ControlsPanel({
   joinedListContent,
   footer = null,
 }) {
+  const noteId = useId();
   return (
-    <div className={`map-controls-stack map-overlay ${className}`.trim()}>
+    <div className="text-body d-flex flex-column gap-2">
       <RadiusControls radiusMeters={radiusMeters} onChangeRadius={onChangeRadius} />
 
-      <div className="hangouts-location-toggle">
+      <div className="bg-body text-break p-3 rounded-3 shadow-sm">
         <div className="fw-semibold small">Friends only</div>
-        <div className="form-check form-switch m-0">
-          <input
-            className="form-check-input"
-            type="checkbox"
-            id="shareLocationAllToggle"
-            checked={shareAllEnabled}
-            onChange={onToggleShareAll}
-            disabled={shareAllLoading}
-          />
-          <label className="form-check-label small" htmlFor="shareLocationAllToggle">
-            Share with friends
-          </label>
-        </div>
-        <div className="text-muted small">Friends can see you on the map</div>
-        <div className="friends-only-note">
-          <label className="form-label small mb-1" htmlFor="shareAllNote">
+        <LocationSwitch checked={shareAllEnabled} onChange={onToggleShareAll} disabled={shareAllLoading}>
+          Share with friends
+        </LocationSwitch>
+        <div className="text-body-secondary small">Friends can see you on the map</div>
+        <div className="mt-1">
+          <label className="form-label small mb-1" htmlFor={noteId}>
             Note
           </label>
           <input
-            id="shareAllNote"
+            id={noteId}
             className="form-control form-control-sm"
             maxLength={16}
             placeholder="On the way"
@@ -55,42 +47,43 @@ export default function ControlsPanel({
           />
         </div>
         {shareAllLoading && (
-          <div className="text-muted small d-flex align-items-center gap-2">
+          <div className="text-body-secondary small d-flex align-items-center gap-2">
             <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true" />
             Updating location...
           </div>
         )}
-        {shareAllError && <div className="text-danger small">{shareAllError}</div>}
+        {shareAllError && <div role="alert" className="text-danger small">{shareAllError}</div>}
       </div>
 
-      <div className="map-joined-panel">
-        <div className="map-joined-header">
-          <div className="map-joined-header-text">
+      <div className="bg-body rounded-3 shadow-sm">
+        <div className="d-flex flex-wrap align-items-center gap-1 p-2 ps-3">
+          <div className="flex-grow-1">
             <div className="fw-semibold small">
               {showMyHangouts ? "Created hangouts" : "Joined hangouts"}
             </div>
-            <div className="map-joined-subtitle text-muted small">
+            <div className="d-flex align-items-center gap-2 text-body-secondary small">
               <span>{showMyHangouts ? myHangoutsCount : joinedHangoutsCount} in this area</span>
               <button
                 type="button"
-                className="map-toggle-icon-btn"
+                className="btn btn-sm btn-light"
+                aria-expanded={showJoinedList}
                 onClick={onToggleJoinedList}
                 aria-label={showJoinedList ? "Hide list" : "Show list"}
                 title={showJoinedList ? "Hide" : "Show"}
               >
-                <img src={showJoinedList ? hiddenIcon : showIcon} alt="" />
+                <img width="18" height="18" src={showJoinedList ? hiddenIcon : showIcon} alt="" />
               </button>
             </div>
           </div>
           <button
             type="button"
-            className="btn btn-sm btn-outline-secondary"
+            className="btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary"
             onClick={onToggleMyHangouts}
           >
             {showMyHangouts ? "Joined" : "Created"}
           </button>
         </div>
-        {showJoinedList && <div className="map-joined-body">{joinedListContent}</div>}
+        {showJoinedList && joinedListContent}
       </div>
 
       {footer}

@@ -1,10 +1,13 @@
+import { useDarkMode } from "../../../shared/ui/theme";
+
 // src/components/hangouts/MapActions.jsx
 export default function MapActions({ onRecenter, disabled }) {
+  const dark = useDarkMode();
   return (
-    <div className="map-actions">
+    <div className="d-flex">
       <button
         type="button"
-        className="btn btn-sm btn-primary map-recenter-btn"
+        className={dark ? "btn btn-light rounded-pill shadow-sm" : "btn btn-dark rounded-pill shadow-sm"}
         onClick={(e) => {
           e.stopPropagation();
           onRecenter();

@@ -1,625 +1,355 @@
-import { useEffect, useRef, useState } from "react";
-import EmojiPicker from "emoji-picker-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import EmojiPicker, { Theme } from "emoji-picker-react";
+import { useDarkMode } from "../../../../shared/ui/theme";
+import useVoiceDraft from "../../hooks/chats/useVoiceDraft";
 import ChatNotice from "./ChatNotice";
 
-const NOTICE_AUTO_HIDE_MS = 5000;
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const MAX_FILES = 3;
+const accept = "image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt";
+const action = "btn btn-sm border border-secondary text-body focus-ring focus-ring-secondary px-2 flex-shrink-0";
 
-export default function MessageComposer({
-  text,
-  onChangeText,
-  onInputBlur,
-  showMentions,
-  mentionCandidates,
-  onInsertMention,
-  showEmojiPicker,
-  onToggleEmojiPicker,
-  reactIcon,
-  imageIcon,
-  micIcon,
-  sendIcon,
-  onInsertEmoji,
-  API_BASE,
-  onSend,
-  onSendQuick,
-  onSendImage,
-  onSendVoice,
-  defaultSendEmoji = "👍",
-  placeholder = "Type message...",
-  disabled = false,
-  hideMicWhenTyping = false,
-}) {
-  const textareaRef = useRef(null);
-  const [pendingFiles, setPendingFiles] = useState([]);
-  const [fileError, setFileError] = useState("");
-  const MAX_FILE_SIZE = 10 * 1024 * 1024;
-  const MAX_FILES = 3;
-  const WAVE_BARS = 96;
-  const mediaRecorderRef = useRef(null);
-  const mediaStreamRef = useRef(null);
-  const recordTimerRef = useRef(null);
-  const recordChunksRef = useRef([]);
-  const audioContextRef = useRef(null);
-  const analyserRef = useRef(null);
-  const dataArrayRef = useRef(null);
-  const rafRef = useRef(null);
-  const [isRecording, setIsRecording] = useState(false);
-  const [recordingTime, setRecordingTime] = useState(0);
-  const [recordedBlobUrl, setRecordedBlobUrl] = useState("");
-  const [recordedFile, setRecordedFile] = useState(null);
-  const [recordingError, setRecordingError] = useState("");
-  const lastSendAtRef = useRef(0);
-  const [waveform, setWaveform] = useState(
-    Array.from({ length: WAVE_BARS }, () => 0)
-  );
-  const emojiPickerRef = useRef(null);
+function formatBytes(bytes) {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const value = bytes / Math.pow(1024, idx);
+  return `${value.toFixed(value >= 10 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
 
-  const adjustTextarea = () => {
-    if (!textareaRef.current) return;
-    textareaRef.current.style.height = "auto";
-    textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
-  };
-
-  const formatBytes = (bytes) => {
-    if (!bytes) return "0 B";
-    const units = ["B", "KB", "MB", "GB"];
-    const idx = Math.min(
-      units.length - 1,
-      Math.floor(Math.log(bytes) / Math.log(1024))
-    );
-    const value = bytes / Math.pow(1024, idx);
-    return `${value.toFixed(value >= 10 || idx === 0 ? 0 : 1)} ${units[idx]}`;
-  };
-
-  const formatTimer = (seconds) => {
-    const m = String(Math.floor(seconds / 60)).padStart(1, "0");
-    const s = String(seconds % 60).padStart(2, "0");
-    return `${m}:${s}`;
-  };
-
-  const stopRecordingTimer = () => {
-    if (recordTimerRef.current) {
-      clearInterval(recordTimerRef.current);
-      recordTimerRef.current = null;
-    }
-  };
-
-  const stopWaveform = () => {
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-    if (audioContextRef.current) {
-      audioContextRef.current.close().catch(() => {});
-      audioContextRef.current = null;
-    }
-    analyserRef.current = null;
-    dataArrayRef.current = null;
-    setWaveform(Array.from({ length: WAVE_BARS }, () => 0));
-  };
-
-  const stopMediaStream = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
-    }
-  };
-
-  const resetRecording = (options = {}) => {
-    stopRecordingTimer();
-    stopWaveform();
-    stopMediaStream();
-    recordChunksRef.current = [];
-    setIsRecording(false);
-    if (!options.keepTime) {
-      setRecordingTime(0);
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      pendingFiles.forEach((item) => {
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-      });
-    };
-  }, [pendingFiles]);
-
-  useEffect(() => {
-    return () => {
-      if (recordedBlobUrl) URL.revokeObjectURL(recordedBlobUrl);
-      resetRecording();
-    };
-  }, []);
-
-  useEffect(() => {
-    adjustTextarea();
-  }, [text, pendingFiles.length]);
-
-  useEffect(() => {
-    if (!fileError) return undefined;
-    const timer = window.setTimeout(() => {
-      setFileError("");
-    }, NOTICE_AUTO_HIDE_MS);
-    return () => window.clearTimeout(timer);
-  }, [fileError]);
-
-  useEffect(() => {
-    if (!recordingError) return undefined;
-    const timer = window.setTimeout(() => {
-      setRecordingError("");
-    }, NOTICE_AUTO_HIDE_MS);
-    return () => window.clearTimeout(timer);
-  }, [recordingError]);
-
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (!showEmojiPicker) return;
-      const el = emojiPickerRef.current;
-      if (el && !el.contains(event.target)) {
-        onToggleEmojiPicker();
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, [showEmojiPicker, onToggleEmojiPicker]);
-
-  const setPendingFile = (file) => {
-    if (!file) return;
-    if (pendingFiles.length >= MAX_FILES) {
-      setFileError("Max 3 files");
-      return;
-    }
-    if (file.size > MAX_FILE_SIZE) {
-      setFileError("File too large (max 10MB)");
-      return;
-    }
-    const isImage = file.type && file.type.startsWith("image/");
-    const previewUrl = isImage ? URL.createObjectURL(file) : "";
-    setPendingFiles((prev) => [
-      ...prev,
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        file,
-        previewUrl,
-      },
-    ]);
-    setFileError("");
-  };
-
-  const handleImageChange = (e) => {
-    const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
-    files.forEach((file) => setPendingFile(file));
-    e.target.value = "";
-  };
-
-  const handleClearImage = (id) => {
-    if (id) {
-      setPendingFiles((prev) => {
-        const next = prev.filter((item) => {
-          if (item.id === id && item.previewUrl) {
-            URL.revokeObjectURL(item.previewUrl);
-          }
-          return item.id !== id;
-        });
-        return next;
-      });
-      return;
-    }
-    pendingFiles.forEach((item) => {
-      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-    });
-    setPendingFiles([]);
-    setFileError("");
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (disabled) return;
-    const now = Date.now();
-    if (now - lastSendAtRef.current < 300) return;
-    lastSendAtRef.current = now;
-    try {
-      if (pendingFiles.length > 0) {
-        for (const item of pendingFiles) {
-          await onSendImage?.(item.file);
-        }
-        handleClearImage();
-        if (text.trim()) {
-          await onSend?.({ preventDefault() {} });
-        }
-        return;
-      }
-      await onSend?.(e);
-    } finally {
-      // allow next send immediately after short debounce window
-    }
-  };
-
-  const handlePaste = (e) => {
-    if (disabled) return;
-    const items = e.clipboardData?.items || [];
-    for (const item of items) {
-      if (item.kind === "file") {
-        const file = item.getAsFile();
-        if (!file) continue;
-        setPendingFile(file);
-        e.preventDefault();
-        return;
-      }
-    }
-  };
-
-  const startRecording = async () => {
-    if (isRecording) return;
-    if (disabled) return;
-    setRecordingError("");
-    if (recordedBlobUrl) {
-      URL.revokeObjectURL(recordedBlobUrl);
-      setRecordedBlobUrl("");
-      setRecordedFile(null);
-    }
-
-    try {
-      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-        setRecordingError("Recording not supported in this browser");
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-      const audioContext = new (window.AudioContext || window.webkitAudioContext)();
-      audioContextRef.current = audioContext;
-      const analyser = audioContext.createAnalyser();
-      analyser.fftSize = 2048;
-      analyserRef.current = analyser;
-      const source = audioContext.createMediaStreamSource(stream);
-      source.connect(analyser);
-      dataArrayRef.current = new Uint8Array(analyser.fftSize);
-      const candidates = [
-        "audio/mpeg",
-        "audio/webm;codecs=opus",
-        "audio/webm",
-        "audio/ogg;codecs=opus",
-        "audio/ogg",
-      ];
-      const mimeType = candidates.find((t) =>
-        window.MediaRecorder && MediaRecorder.isTypeSupported(t)
-      );
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-      mediaRecorderRef.current = recorder;
-      recordChunksRef.current = [];
-
-      recorder.ondataavailable = (evt) => {
-        if (evt.data && evt.data.size > 0) {
-          recordChunksRef.current.push(evt.data);
-        }
-      };
-
-      recorder.onstop = () => {
-        const blob = new Blob(recordChunksRef.current, {
-          type: mimeType || "audio/webm",
-        });
-        const url = URL.createObjectURL(blob);
-        setRecordedBlobUrl(url);
-        const ext = blob.type === "audio/mpeg" || blob.type === "audio/mp3" ? "mp3" : "webm";
-        const file = new File([blob], `voice-${Date.now()}.${ext}`, {
-          type: blob.type,
-        });
-        setRecordedFile(file);
-        resetRecording({ keepTime: true });
-      };
-
-      recorder.start();
-      setIsRecording(true);
-      setRecordingTime(0);
-      const updateWaveform = () => {
-        if (!analyserRef.current || !dataArrayRef.current) return;
-        analyserRef.current.getByteTimeDomainData(dataArrayRef.current);
-        let sumSquares = 0;
-        for (let i = 0; i < dataArrayRef.current.length; i++) {
-          const v = (dataArrayRef.current[i] - 128) / 128;
-          sumSquares += v * v;
-        }
-        const rms = Math.sqrt(sumSquares / dataArrayRef.current.length);
-        const level = Math.min(1, rms * 2.5);
-        setWaveform((prev) => {
-          const next = prev.slice(1);
-          next.push(level);
-          return next;
-        });
-        rafRef.current = requestAnimationFrame(updateWaveform);
-      };
-      rafRef.current = requestAnimationFrame(updateWaveform);
-      recordTimerRef.current = setInterval(() => {
-        setRecordingTime((prev) => {
-          const next = prev + 1;
-          if (next >= 60) {
-            stopRecording();
-          }
-          return next;
-        });
-      }, 1000);
-    } catch (err) {
-      setRecordingError("Microphone access denied");
-      resetRecording();
-    }
-  };
-
-  const stopRecording = () => {
-    stopRecordingTimer();
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
-    } else {
-      resetRecording();
-    }
-  };
-
-  const cancelRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
-    }
-    if (recordedBlobUrl) URL.revokeObjectURL(recordedBlobUrl);
-    setRecordedBlobUrl("");
-    setRecordedFile(null);
-    resetRecording();
-  };
-
-  const sendRecordedVoice = async () => {
-    if (!recordedFile) return;
-    await onSendVoice?.(recordedFile);
-    if (recordedBlobUrl) URL.revokeObjectURL(recordedBlobUrl);
-    setRecordedBlobUrl("");
-    setRecordedFile(null);
-    setRecordingTime(0);
-  };
-
-  const isTyping = String(text || "").trim().length > 0;
-  const hideMic = hideMicWhenTyping && isTyping;
-
+function VoiceBar({ voice, sending, onSend }) {
+  const { status, duration, waveform, stop, cancel, url } = voice;
+  const ready = status === "ready";
+  const timer = `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, "0")}`;
   return (
-    <form className="d-flex gap-2" onSubmit={handleSubmit}>
-      <div className="chat-input-stack flex-grow-1">
-        {(isRecording || recordedBlobUrl || recordingError) && (
-          <div className="chat-voice-panel">
-            {recordingError && (
-              <ChatNotice
-                tone="danger"
-                className="chat-notice--compact chat-voice-error"
-                role="alert"
-              >
-                {recordingError}
-              </ChatNotice>
-            )}
-            {isRecording && (
-              <div className="chat-voice-bar is-recording">
-                <button
-                  type="button"
-                  className="chat-voice-btn chat-voice-cancel"
-                  onClick={cancelRecording}
-                  aria-label="Cancel recording"
-                >
-                  x
-                </button>
-                <button
-                  type="button"
-                  className="chat-voice-btn chat-voice-stop"
-                  onClick={stopRecording}
-                  aria-label="Stop recording"
-                >
-                  ■
-                </button>
-                <div className="chat-voice-wave" aria-hidden="true">
-                  {waveform.map((v, idx) => {
-                    const peak = Math.max(4, v * 28);
-                    return (
-                      <span
-                        key={`w-${idx}`}
-                        className="chat-voice-wave-bar"
-                        style={{ height: `${peak}px` }}
-                      />
-                    );
-                  })}
-                </div>
-                <div className="chat-voice-timer">{formatTimer(recordingTime)}</div>
-              </div>
-            )}
-            {!isRecording && recordedBlobUrl && (
-              <div className="chat-voice-bar is-ready">
-                <button
-                  type="button"
-                  className="chat-voice-btn chat-voice-cancel"
-                  onClick={cancelRecording}
-                  aria-label="Cancel voice"
-                >
-                  x
-                </button>
-                <audio className="chat-voice-audio" controls src={recordedBlobUrl} />
-                <div className="chat-voice-timer">{formatTimer(recordingTime)}</div>
-                <button
-                  type="button"
-                  className="chat-voice-btn chat-voice-send"
-                  onClick={sendRecordedVoice}
-                  aria-label="Send voice"
-                >
-                  Send
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-        {pendingFiles.length > 0 && (
-          <div className="chat-input-preview">
-            <div className="chat-input-preview-list">
-              {pendingFiles.map((item) => (
-                <div key={item.id} className="chat-input-preview-media">
-                  {item.previewUrl ? (
-                    <img src={item.previewUrl} alt="Upload preview" />
-                  ) : (
-                    <div className="chat-input-preview-file">
-                      <div className="chat-input-file-icon">FILE</div>
-                      <div className="chat-input-file-meta">
-                        <div className="chat-input-file-name">
-                          {item.file.name || "file"}
-                        </div>
-                        <div className="chat-input-file-size">
-                          {formatBytes(item.file.size || 0)}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    className="chat-input-preview-remove"
-                    onClick={() => handleClearImage(item.id)}
-                    aria-label="Remove image"
-                  >
-                    x
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-        {!isRecording && (
-          <div className={`chat-input-row ${hideMic ? "is-typing" : ""}`}>
-            <div className="position-relative flex-grow-1">
-              <div className={`form-control pe-5 chat-input-field ${hideMic ? "is-typing" : ""}`}>
-                <textarea
-                  ref={textareaRef}
-                  className="chat-input-textarea"
-                  placeholder={placeholder}
-                  value={text}
-                  onChange={(e) => {
-                    onChangeText(e.target.value);
-                    adjustTextarea();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSubmit(e);
-                    }
-                  }}
-                  onBlur={onInputBlur}
-                  onPaste={handlePaste}
-                  rows={1}
-                  disabled={disabled}
-                />
-                {fileError && (
-                  <ChatNotice
-                    tone="danger"
-                    className="chat-notice--compact chat-input-file-error"
-                    role="alert"
-                  >
-                    {fileError}
-                  </ChatNotice>
-                )}
-              </div>
-              {showMentions && mentionCandidates.length > 0 && (
-                <div
-                  className="list-group position-absolute w-100"
-                  style={{ bottom: "42px", zIndex: 20 }}
-                >
-                  {mentionCandidates.map((m) => (
-                    <button
-                      key={m._id || m.id}
-                      type="button"
-                      className="list-group-item list-group-item-action d-flex align-items-center gap-2"
-                      onMouseDown={() => onInsertMention(m.username)}
-                    >
-                      {m.avatarUrl && (
-                        <img
-                          src={
-                            m.avatarUrl.startsWith("http://") ||
-                            m.avatarUrl.startsWith("https://")
-                              ? m.avatarUrl
-                              : `${API_BASE}${m.avatarUrl}`
-                          }
-                          alt={m.username}
-                          width={28}
-                          height={28}
-                          style={{ borderRadius: "50%", objectFit: "cover" }}
-                        />
-                      )}
-                      <span>{m.username}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div className="chat-input-actions">
-                <label className="chat-input-action-btn" title="Send file">
-                  <img src={imageIcon} alt="Image" width={18} height={18} />
-                  <input
-                    type="file"
-                    accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
-                    multiple
-                    className="d-none"
-                    onChange={handleImageChange}
-                    disabled={disabled}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="chat-input-action-btn"
-                  onClick={onToggleEmojiPicker}
-                  title="Emoji"
-                  disabled={disabled}
-                >
-                  <img src={reactIcon} alt="Emoji" width={18} height={18} />
-                </button>
-              </div>
-              {showEmojiPicker && (
-                <div
-                  ref={emojiPickerRef}
-                  className="position-absolute"
-                  style={{ bottom: "46px", right: 0, zIndex: 30 }}
-                >
-                  <EmojiPicker
-                    onEmojiClick={(emojiData) =>
-                      onInsertEmoji({ native: emojiData.emoji })
-                    }
-                    previewConfig={{ showPreview: false }}
-                    height={360}
-                    width={320}
-                  />
-                </div>
-              )}
-            </div>
-            <div className="chat-input-right-actions">
-              {!hideMic && (
-                <button
-                  type="button"
-                  className="chat-voice-trigger"
-                  onClick={startRecording}
-                  disabled={isRecording || disabled}
-                  title="Record voice"
-                >
-                  <img src={micIcon} alt="Mic" width={18} height={18} />
-                </button>
-              )}
-      <button
-        className="chat-send-btn"
-        type="button"
-        disabled={disabled}
-        onClick={(e) => {
-          if (text.trim()) {
-            handleSubmit(e);
-                  } else {
-                    onSendQuick?.(defaultSendEmoji);
-                  }
-                }}
-              >
-                {text.trim() ? (
-                  <img src={sendIcon} alt="Send" width={18} height={18} />
-                ) : (
-                  <span className="chat-send-emoji" aria-label="Like">
-                    {defaultSendEmoji}
-                  </span>
-                )}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    </form>
+    <div className="d-flex align-items-center gap-2 border rounded-3 p-1">
+      <button type="button" className={action} aria-label={ready ? "Cancel voice" : "Cancel recording"} disabled={sending} onClick={cancel}>×</button>
+      {ready ? (
+        <audio controls aria-label="Voice preview" className="col overflow-hidden" src={url} />
+      ) : (
+        <>
+          <button type="button" className={action} aria-label="Stop recording" onClick={stop} disabled={status !== "recording"}>■</button>
+          {status === "requesting" ? <span className="small">Requesting microphone…</span> : (
+            <svg aria-hidden="true" viewBox="0 0 192 32" preserveAspectRatio="none" className="col overflow-hidden text-body-secondary" height="32">
+              {waveform.map((value, index) => {
+                const peak = Math.max(4, value * 28);
+                return <rect key={index} x={index * 2} y={(32 - peak) / 2} width="1" height={peak} fill="currentColor" />;
+              })}
+            </svg>
+          )}
+        </>
+      )}
+      <span className="small text-nowrap">{timer}</span>
+      {ready && <button type="button" className={action} onClick={onSend} disabled={sending} aria-label="Send voice">Send</button>}
+    </div>
   );
 }
 
+export default function MessageComposer({
+  text, onChangeText, onInputBlur, showMentions, mentionCandidates = [], onInsertMention,
+  onDismissMentions, API_BASE, onSend, onSendQuick, onSendImage, onSendVoice,
+  defaultSendEmoji = "👍", placeholder = "Type message...", disabled = false, hideMicWhenTyping = false,
+}) {
+  const textarea = useRef(null);
+  const fileInput = useRef(null);
+  const picker = useRef(null);
+  const pickerButton = useRef(null);
+  const mentions = useRef(null);
+  const cursor = useRef(null);
+  const filesRef = useRef([]);
+  const mounted = useRef(false);
+  const lastSend = useRef(0);
+  const [files, setFiles] = useState([]);
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [highlighted, setHighlighted] = useState(-1);
+  const listId = useId();
+  const dark = useDarkMode();
+  const voice = useVoiceDraft();
+  const recording = voice.status !== "idle" && voice.status !== "ready";
+  const hasContent = Boolean(text.trim() || files.length);
+  const locked = disabled || sending;
+  const suggestions = !locked && !pickerOpen && showMentions && mentionCandidates.length > 0;
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      filesRef.current.forEach(({ previewUrl }) => { if (previewUrl) URL.revokeObjectURL(previewUrl); });
+      filesRef.current = [];
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const node = textarea.current;
+    if (!node) return;
+    function resize() {
+      const style = getComputedStyle(node);
+      const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+      node.style.height = "auto";
+      node.style.height = `${Math.min(node.scrollHeight + border, parseFloat(style.lineHeight) * 5 + padding + border)}px`;
+    }
+    resize();
+    if (cursor.current !== null) {
+      node.focus({ preventScroll: true });
+      node.setSelectionRange(cursor.current, cursor.current);
+      cursor.current = null;
+    }
+    let width = node.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (node.clientWidth === width) return;
+      width = node.clientWidth;
+      resize();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text, recording, files.length]);
+
+  useLayoutEffect(() => {
+    if (highlighted < 0 || !suggestions) return;
+    mentions.current?.children[highlighted]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [highlighted, suggestions]);
+
+  useEffect(() => {
+    if (!error) return;
+    const timer = setTimeout(() => setError(""), 5000);
+    return () => clearTimeout(timer);
+  }, [error]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    picker.current?.querySelector("input")?.focus({ preventScroll: true });
+    function outside(event) {
+      if (!picker.current?.contains(event.target) && !pickerButton.current?.contains(event.target)) {
+        setPickerOpen(false);
+      }
+    }
+    function focusOutside(event) {
+      if (event.target !== textarea.current) outside(event);
+    }
+    function escape(event) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setPickerOpen(false);
+      pickerButton.current?.focus({ preventScroll: true });
+    }
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", focusOutside);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", focusOutside);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [pickerOpen]);
+
+  function updateFiles(next) {
+    filesRef.current = next;
+    setFiles(next);
+  }
+
+  function addFiles(selected) {
+    if (locked) return;
+    const next = [...filesRef.current];
+    let message = "";
+    for (const file of selected) {
+      if (next.length >= MAX_FILES) {
+        message = "Max 3 files";
+        break;
+      }
+      if (file.size > MAX_FILE_SIZE) {
+        message = "File too large (max 10 MiB)";
+        continue;
+      }
+      if (!/^(image|video)\//.test(file.type) && !/\.(pdf|docx?|xlsx?|pptx?|txt)$/i.test(file.name)) {
+        message = "Unsupported file type";
+        continue;
+      }
+      const previewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : "";
+      next.push({ file, previewUrl, id: crypto.randomUUID() });
+    }
+    updateFiles(next);
+    setError(message);
+  }
+
+  function removeFile(item) {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    updateFiles(filesRef.current.filter((entry) => entry !== item));
+  }
+
+  function paste(event) {
+    const pasted = Array.from(event.clipboardData.items)
+      .filter((item) => item.kind === "file")
+      .map((item) => item.getAsFile()).filter(Boolean);
+    if (!pasted.length) return;
+    event.preventDefault();
+    addFiles(pasted);
+  }
+
+  function insertEmoji({ emoji }) {
+    const { selectionStart, selectionEnd } = textarea.current;
+    cursor.current = selectionStart + emoji.length;
+    onChangeText(text.slice(0, selectionStart) + emoji + text.slice(selectionEnd), cursor.current);
+    onDismissMentions?.();
+  }
+
+  function insertMention(username) {
+    const node = textarea.current;
+    const start = node.selectionStart;
+    const prefix = text.slice(0, start);
+    const at = prefix.lastIndexOf("@");
+    if (at < 0) return;
+    cursor.current = at + username.length + 2;
+    onInsertMention(username, start);
+    setHighlighted(-1);
+    node.focus({ preventScroll: true });
+  }
+
+  async function submit(event, quick = false) {
+    event.preventDefault();
+    if (locked || recording || Date.now() - lastSend.current < 300) return;
+    lastSend.current = Date.now();
+    setSending(true);
+    setError("");
+    setPickerOpen(false);
+    onDismissMentions?.();
+    try {
+      for (const item of filesRef.current) {
+        const failure = await onSendImage(item.file);
+        if (!mounted.current) return;
+        if (failure) throw new Error(failure);
+        removeFile(item);
+      }
+      if (text.trim() || quick) {
+        const failure = quick ? await onSendQuick(defaultSendEmoji) : await onSend(event);
+        if (failure) throw new Error(failure);
+      }
+    } catch (failure) {
+      if (mounted.current) setError(failure.message || "Unable to send. Try again.");
+    } finally {
+      if (mounted.current) setSending(false);
+    }
+  }
+
+  async function sendVoice() {
+    if (locked || !voice.file) return;
+    setSending(true);
+    setError("");
+    try {
+      const failure = await onSendVoice(voice.file);
+      if (!mounted.current) return;
+      if (failure) setError(failure);
+      else voice.cancel();
+    } catch (failure) {
+      if (mounted.current) setError(failure.message || "Unable to send voice. Try again.");
+    } finally {
+      if (mounted.current) setSending(false);
+    }
+  }
+
+  function handleKey(event) {
+    if (event.nativeEvent.isComposing) return;
+    if (suggestions && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+      event.preventDefault();
+      const count = mentionCandidates.length;
+      setHighlighted((prev) => event.key === "ArrowDown" ? (prev + 1) % count : prev <= 0 ? count - 1 : prev - 1);
+      return;
+    }
+    if (event.key === "Escape" && suggestions) {
+      onDismissMentions?.();
+      setHighlighted(-1);
+    }
+    if (event.key !== "Enter" || event.shiftKey) return;
+    event.preventDefault();
+    if (suggestions && mentionCandidates[highlighted]) insertMention(mentionCandidates[highlighted].username);
+    else submit(event);
+  }
+
+  return (
+    <form className="d-flex flex-column gap-1 position-relative" onSubmit={submit} aria-label="Message composer">
+      {(error || voice.error) && <ChatNotice tone="danger" role="alert">{error || voice.error}</ChatNotice>}
+      {voice.status !== "idle" && <VoiceBar voice={voice} sending={sending} onSend={sendVoice} />}
+      {files.length > 0 && (
+        <div className="d-flex gap-1">
+          {files.map((item) => (
+            <div key={item.id} className="col d-flex align-items-center gap-1 overflow-hidden rounded-2 border bg-body-tertiary p-1">
+              {item.previewUrl && <img src={item.previewUrl} alt="Upload preview" width="36" height="36" className="rounded-2 object-fit-cover flex-shrink-0" />}
+              <div className="overflow-hidden small flex-grow-1">
+                <div className="text-truncate" title={item.file.name}>{item.file.name}</div>
+                <div className="text-body-secondary text-truncate">{formatBytes(item.file.size)}</div>
+              </div>
+              <button type="button" className="btn-close flex-shrink-0" disabled={locked} aria-label={`Remove ${item.file.name}`} onClick={() => removeFile(item)} />
+            </div>
+          ))}
+        </div>
+      )}
+      {!recording && (
+        <div className="d-flex align-items-end gap-1">
+          <textarea
+            ref={textarea}
+            className="form-control form-control-sm flex-grow-1 overflow-y-auto"
+            aria-label="Message"
+            placeholder={placeholder}
+            value={text}
+            onChange={(event) => {
+              setHighlighted(-1);
+              onChangeText(event.target.value, event.target.selectionStart);
+            }}
+            onKeyDown={handleKey}
+            onBlur={(event) => {
+              if (!mentions.current?.contains(event.relatedTarget)) onInputBlur?.();
+            }}
+            onPaste={paste}
+            rows={1}
+            disabled={locked}
+            aria-controls={suggestions ? listId : undefined}
+          />
+          {suggestions && (
+            <div ref={mentions} id={listId} role="group" aria-label="Mention suggestions" className="position-absolute bottom-100 start-0 w-100 d-flex overflow-x-auto border rounded-3 bg-body shadow-sm z-3"
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== textarea.current) onDismissMentions?.();
+              }}
+            >
+              {mentionCandidates.map((member, index) => (
+                <button
+                  key={member._id || member.id}
+                  type="button"
+                  className={`focus-ring focus-ring-secondary btn btn-sm text-body d-flex align-items-center gap-1 mw-100 ${highlighted === index ? "bg-body-secondary" : ""}`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => insertMention(member.username)}
+                >
+                  {member.avatarUrl && (
+                    <img src={/^https?:\/\//.test(member.avatarUrl) ? member.avatarUrl : API_BASE + member.avatarUrl} alt="" width="28" height="28" className="rounded-circle object-fit-cover flex-shrink-0" />
+                  )}
+                  <span className="text-truncate">{member.username}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <input ref={fileInput} type="file" accept={accept} multiple className="d-none" disabled={locked}
+            onChange={(event) => { addFiles(Array.from(event.target.files)); event.target.value = ""; }} />
+          <button type="button" className={action} aria-label="Send file" title="Send file" onClick={() => fileInput.current.click()} disabled={locked}>+</button>
+          <button type="button" ref={pickerButton} className={action} aria-label="Emoji" title="Emoji" aria-expanded={pickerOpen} onClick={() => setPickerOpen(!pickerOpen)} disabled={locked}>☺</button>
+          {pickerOpen && (
+            <div ref={picker} className="position-absolute bottom-100 end-0 col-12 col-xl-9 z-3 shadow rounded-3">
+              <EmojiPicker theme={dark ? Theme.DARK : Theme.LIGHT} onEmojiClick={insertEmoji} previewConfig={{ showPreview: false }} height="min(40vh, 320px)" width="100%" />
+            </div>
+          )}
+          {!(hideMicWhenTyping && text.trim()) && voice.status === "idle" && (
+            <button type="button" className={action} aria-label="Record voice" title="Record voice" onClick={() => { setError(""); setPickerOpen(false); voice.start(); }} disabled={locked}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <rect x="5.5" y="1" width="5" height="9" rx="2.5" />
+                <path d="M3 7a5 5 0 0 0 10 0M8 12v3M5 15h6" />
+              </svg>
+            </button>
+          )}
+          <button type="button" className={action} disabled={locked} aria-label={hasContent ? "Send" : "Quick send"} onClick={(event) => submit(event, !hasContent)}>
+            {hasContent ? "➤" : defaultSendEmoji}
+          </button>
+        </div>
+      )}
+    </form>
+  );
+}

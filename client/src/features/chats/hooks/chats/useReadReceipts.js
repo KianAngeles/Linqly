@@ -186,4 +186,3 @@ export default function useReadReceipts({
     readMapForChat: readByChat[String(chatId)] || {},
   };
 }
-

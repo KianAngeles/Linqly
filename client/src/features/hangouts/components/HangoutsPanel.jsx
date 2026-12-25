@@ -15,11 +15,10 @@ export default function HangoutsPanel({
   hiddenIcon,
   listContent,
   showHint = true,
-  className = "",
 }) {
   return (
-    <div className={`map-panel-stack map-overlay ${className}`.trim()}>
-      {showHint && <div className="map-hint">Click on the map to drop a new hangout pin.</div>}
+    <div className="text-body d-flex flex-column gap-2">
+      {showHint && <div className="small text-body bg-body rounded-3 px-3 py-2 shadow-sm">Click on the map to drop a new hangout pin.</div>}
 
       <MapSearch
         searchRef={searchRef}
@@ -31,23 +30,24 @@ export default function HangoutsPanel({
         onSelectResult={onSelectResult}
       />
 
-      <div className="map-within-panel">
-        <div className="map-within-header">
-          <div className="map-within-meta">
+      <div className="bg-body rounded-3 shadow-sm">
+        <div className="d-flex justify-content-between align-items-center p-2 ps-3">
+          <div>
             <div className="fw-semibold small">Within radius</div>
-            <div className="text-muted small">{Math.round(radiusMeters / 1000)} km around you</div>
+            <div className="text-body-secondary small">{Math.round(radiusMeters / 1000)} km around you</div>
           </div>
           <button
             type="button"
-            className="map-toggle-icon-btn"
+            className="btn btn-sm btn-light"
+            aria-expanded={showWithinList}
             onClick={onToggleWithinList}
             aria-label={showWithinList ? "Hide list" : "Show list"}
             title={showWithinList ? "Hide" : "Show"}
           >
-            <img src={showWithinList ? hiddenIcon : showIcon} alt="" />
+            <img width="18" height="18" src={showWithinList ? hiddenIcon : showIcon} alt="" />
           </button>
         </div>
-        {showWithinList && <div className="map-within-body">{listContent}</div>}
+        {showWithinList && listContent}
       </div>
     </div>
   );
